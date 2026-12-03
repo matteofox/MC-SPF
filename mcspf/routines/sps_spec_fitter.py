@@ -537,7 +537,12 @@ class sps_spec_fitter:
                tmparr[ss] = tmparr[ss-1]*ratio_extrap
           
           self.sfh_grid[pos_tuple] = tmparr
-          self.sfh_array = self.sfh_grid[0, 0,:]
+
+        #Template SFH taken at the first node of the model grid. It is only used by the
+        #analytic SFH functions. Index it generically so that it works for grids with
+        #1, 2 or 3 SFH parameters: a hardcoded [0,0,:] returned a 2D array for
+        #3-parameter grids. Copy it so callers cannot modify sfh_grid in place.
+        self.sfh_array = np.copy(self.sfh_grid[(0,)*self.sfh_npars])
           
           #mp.plot(np.arange(14000),tmparr)
           #mp.plot(sdata[:,1])
@@ -646,7 +651,7 @@ class sps_spec_fitter:
         if self.sfh_npars==1:
          log_spec_grid = np.zeros((self.par_len[0], n_model_wl), dtype=float)
          log_fysp_grid = np.zeros((self.par_len[0], n_model_wl), dtype=float)
-         tmprange = [np.arange(self.n_par1)]
+         tmprange = [np.arange(self.par_len[0])]
         elif self.sfh_npars==2:
          log_spec_grid = np.zeros((self.par_len[0], self.par_len[1], n_model_wl), dtype=float)
          log_fysp_grid = np.zeros((self.par_len[0], self.par_len[1], n_model_wl), dtype=float)

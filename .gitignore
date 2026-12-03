@@ -135,3 +135,5 @@ dmypy.json
 # Test data
 testdata/Fits
 testdata/Plots
+claude.md
+CLAUDE.md

@@ -1,11 +1,15 @@
 import numpy as np
 from bisect import bisect_left
 
+def _locate(array, value):
+    #index of the lower vertex, clipped so that ilo and ilo+1 are always valid
+    return min(max(bisect_left(array, value)-1, 0), len(array)-2)
+
 def tri_interp(data_cube, valuetpl, arraytpl):
     #locate vertices
-    ilo = bisect_left(arraytpl[0], valuetpl[0])-1
-    jlo = bisect_left(arraytpl[1], valuetpl[1])-1
-    klo = bisect_left(arraytpl[2], valuetpl[2])-1
+    ilo = _locate(arraytpl[0], valuetpl[0])
+    jlo = _locate(arraytpl[1], valuetpl[1])
+    klo = _locate(arraytpl[2], valuetpl[2])
     
     di = (valuetpl[0] - arraytpl[0][ilo])/(arraytpl[0][ilo+1]-arraytpl[0][ilo])
     dj = (valuetpl[1] - arraytpl[1][jlo])/(arraytpl[1][jlo+1]-arraytpl[1][jlo])
@@ -24,8 +28,8 @@ def tri_interp(data_cube, valuetpl, arraytpl):
 
 def bi_interp(data_cube, valuetpl, arraytpl):
     #locate vertices
-    ilo = bisect_left(arraytpl[0], valuetpl[0])-1
-    jlo = bisect_left(arraytpl[1], valuetpl[1])-1
+    ilo = _locate(arraytpl[0], valuetpl[0])
+    jlo = _locate(arraytpl[1], valuetpl[1])
        
     di = (valuetpl[0] - arraytpl[0][ilo])/(arraytpl[0][ilo+1]-arraytpl[0][ilo])
     dj = (valuetpl[1] - arraytpl[1][jlo])/(arraytpl[1][jlo+1]-arraytpl[1][jlo])
@@ -39,7 +43,7 @@ def bi_interp(data_cube, valuetpl, arraytpl):
 
 def interp(data_cube, valuetpl, arraytpl):
     #locate vertices
-    ilo = bisect_left(arraytpl[0], valuetpl[0])-1
+    ilo = _locate(arraytpl[0], valuetpl[0])
     
     di = (valuetpl[0] - arraytpl[0][ilo])/(arraytpl[0][ilo+1]-arraytpl[0][ilo])
 

@@ -320,12 +320,14 @@ if __name__ == "__main__":
          sfh_func = 'none'   
          sfh_type = 'custom'
        
-       #FIXME: This block will fail with 1 or 3 pars
-       if (tmphdu[0].header['PAR1']).lower() == 'age':
-          sfh_age_par = 0
-       elif  (tmphdu[0].header['PAR2']).lower() == 'age':
-          sfh_age_par = 1
-       else:
+       #Locate the AGE parameter among the SFH parameters. Works for any number of them.
+       sfh_age_par = None
+       for ipar, parname in enumerate(sfh_pars):
+           if parname.lower() == 'age':
+              sfh_age_par = ipar
+              break
+
+       if sfh_age_par is None:
           try:
             sfh_age_par = tmphdu[1].header['AGE']
             sfh_age_par = -1 #Means read it from the header
@@ -864,15 +866,18 @@ if __name__ == "__main__":
                     #else:
                     #   print('{Time unit {} not implemented yet.}'.format(temp.timeunit))
                     
-                    if sfh_func != 'none':
-                       tmp_sfh = sfh_func(temp.sfh_array, tsamp[1],tsamp[0])*10**(tsamp[mstarind])
+                    if sfh_type != 'custom':
+                       #The analytic SFH is normalised to 1 Msun formed: scale by the formed mass
+                       mstars = temp._get_mstars(tsamp)
+                       tmp_sfh = sfh_func(np.copy(temp.sfh_array), tsamp[1],tsamp[0])*10**(tsamp[mstarind])/mstars
                        age_array[ind] = len(tmp_sfh)
                        sfh_array[:age_array[ind],ind] = tmp_sfh
                        ax4.plot(np.arange(age_array[ind]), tmp_sfh,color='black', alpha=0.1, lw=0.6, rasterized=args.rasterize)
                     else:
+                       mstars = temp._get_mstars(tsamp)
                        tmp_sfh, tmp_age = temp.reconstruct_sfh(tsamp, temp.ndims)
                        age_array[ind] = int(tmp_age)
-                       sfh_array[:len(tmp_sfh),ind] = tmp_sfh[:len(tmp_sfh)]*10**(tsamp[mstarind])
+                       sfh_array[:len(tmp_sfh),ind] = tmp_sfh[:len(tmp_sfh)]*10**(tsamp[mstarind])/mstars
                        try:
                          ax4.plot(np.arange(age_array[ind]), sfh_array[:len(tmp_sfh),ind],color='black', alpha=0.1, lw=0.6, rasterized=args.rasterize)
                        except:
@@ -1447,9 +1452,11 @@ if __name__ == "__main__":
                     #else:
                     #   print('{Time unit {} not implemented yet.}'.format(temp.timeunit))
                     
-                    if sfh_func != 'none':
-                       tmp_sfh = sfh_func(temp.sfh_array, tsamp[1],tsamp[0])*10**(tsamp[mstarind])
-                       age_array[ind] = len(sfh_samp)
+                    if sfh_type != 'custom':
+                       #The analytic SFH is normalised to 1 Msun formed: scale by the formed mass
+                       mstars = temp._get_mstars(tsamp)
+                       tmp_sfh = sfh_func(np.copy(temp.sfh_array), tsamp[1],tsamp[0])*10**(tsamp[mstarind])/mstars
+                       age_array[ind] = len(tmp_sfh)
                        sfh_array[:age_array[ind],ind] = tmp_sfh
                        ax4.plot(np.arange(age_array[ind]), tmp_sfh,color='black', alpha=0.1, lw=0.6, rasterized=args.rasterize)
                     else:
