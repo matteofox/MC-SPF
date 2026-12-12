@@ -187,9 +187,9 @@ if __name__ == "__main__":
     
     grpfit = parser.add_argument_group('Fit related arguments')
     
-    grpfit.add_argument('--solver',    default= 'dynesty',  help='The Nested Sampling code to be used to traverse the parameter space. Default=dynesty. Other Option=multinest or ultranest')
+    grpfit.add_argument('--solver',    default= 'dynesty',  help='The Nested Sampling code to be used to traverse the parameter space. Default=dynesty. Other Option=multinest, ultranest or polychord')
     grpfit.add_argument('--ncores',    default= 1,   type=int,     help='Number of cores to be used for the Dynesty solver. Default=1')
-    grpfit.add_argument('--nlive',     default= 500,   type=int,   help='Number of live points in the Multinest solver, default=500')
+    grpfit.add_argument('--nlive',     default= 500,   type=int,   help='Number of live points in the Multinest, UltraNest and PolyChord solvers, default=500')
     grpfit.add_argument('--sampeff',   default= 0.7,   type=float, help='Sampling efficiency in the Multinest solver. Lower is more \
                                                                          precise and computationally expensive, default=0.7')
     grpfit.add_argument('--sfhpar1range',    default= None,  help='SFH parameter 1 range. Default = Full range in the model grid')
@@ -271,6 +271,16 @@ if __name__ == "__main__":
     elif args.solver =='dynesty':
       import dynesty
       import dynesty.utils as dyfunc  
+    
+    elif args.solver =='polychord':
+      import pypolychord
+      from pypolychord.settings import PolyChordSettings
+      #With MPI (mpirun -np N mc-spf ...) every rank runs the script, only rank 0 writes the outputs
+      try:
+        from mpi4py import MPI
+        pc_rank = MPI.COMM_WORLD.Get_rank()
+      except ImportError:
+        pc_rank = 0
     else:
       print("ERROR: Solver not understood or not implemented. Aborting...")
       exit()
@@ -352,11 +362,9 @@ if __name__ == "__main__":
     plotdir         = rootdir+'Plots{}/'.format(args.dirsuffix)
     fitsdir         = rootdir+'Fits{}/'.format(args.dirsuffix)
     
-    if not os.path.isdir(fitsdir):
-           os.makedirs(fitsdir)
-           
-    if not os.path.isdir(plotdir):
-           os.makedirs(plotdir)
+    #exist_ok avoids a race when several MPI ranks create the folders at the same time
+    os.makedirs(fitsdir, exist_ok=True)
+    os.makedirs(plotdir, exist_ok=True)
     
     out_fmt         = fitsdir+'id{0}_'
     fit_file        = 'Fit_values.txt'
@@ -619,6 +627,39 @@ if __name__ == "__main__":
                 # Write stats.dat for compatibility
                 with open(out_fmt.format(obj)+'stats.dat', 'w') as f:
                     f.write('Nested Sampling Global Log-Evidence: {:.3f} +/- {:.3f}\n'.format(dresults.logz[-1], dresults.logzerr[-1]))          
+    
+              elif args.solver =='polychord':
+                
+                pc_root = 'id{0}_pc'.format(obj)
+                settings = PolyChordSettings(temp.ndims, 0)
+                settings.base_dir    = fitsdir
+                settings.file_root   = pc_root
+                settings.nlive       = args.nlive
+                settings.num_repeats = 2*temp.ndims #PolyChord default is 5*ndims, needed only for very accurate evidences
+                settings.do_clustering = False
+                settings.cluster_posteriors = False
+                settings.read_resume = False
+                settings.equals      = True
+                
+                pcout = pypolychord.run_polychord(temp.lnlhood_pc, temp.ndims, 0, settings, prior=temp._scale_cube_dy)
+                
+                if pc_rank == 0:
+                  # Convert the equal weights posterior to the MultiNest format: params, then logL
+                  # PolyChord columns are: weight, -2*logL, params
+                  pcdata = np.loadtxt(fitsdir+pc_root+'_equal_weights.txt', ndmin=2)
+                  np.savetxt(out_fmt.format(obj)+'post_equal_weights.dat', np.column_stack((pcdata[:,2:2+temp.ndims], -0.5*pcdata[:,1])))
+                  
+                  # Write stats.dat for compatibility
+                  with open(out_fmt.format(obj)+'stats.dat', 'w') as f:
+                      f.write('Nested Sampling Global Log-Evidence: {:.3f} +/- {:.3f}\n'.format(pcout.logZ, pcout.logZerr))
+                  
+                  if not args.fullout:
+                     for pcfile in glob.glob(fitsdir+pc_root+'*'):
+                         os.remove(pcfile)
+                     try:
+                       os.rmdir(fitsdir+'clusters') #only removed if empty
+                     except OSError:
+                       pass
     
               
               if not args.fullout:

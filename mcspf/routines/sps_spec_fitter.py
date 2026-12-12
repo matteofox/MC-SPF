@@ -974,6 +974,11 @@ class sps_spec_fitter:
         else:
          return -1e70  
         
+    #This should be used with PolyChord (returns logL and the empty list of derived parameters)
+    def lnlhood_pc(self, p):
+        
+        return self.lnlhood_un(p), []
+        
     def _get_mstars(self, p):
     
         isfh = tuple(p[:self.sfh_npars])
