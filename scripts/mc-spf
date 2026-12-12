@@ -139,6 +139,16 @@ def fwriteresults(plotdir, fit_file, temp, parameters, percs, perclsfr, Ndet, Nb
 
 
 
+def str2bool(value):
+    #Parse command-line booleans such as True/False, yes/no, 1/0
+    if isinstance(value, bool):
+       return value
+    if value.lower() in ('true', 't', 'yes', 'y', '1'):
+       return True
+    if value.lower() in ('false', 'f', 'no', 'n', '0'):
+       return False
+    raise argparse.ArgumentTypeError('Boolean value expected, got {}'.format(value))
+
 if __name__ == "__main__":
     pl.rc('text', usetex=True)
     
@@ -190,7 +200,7 @@ if __name__ == "__main__":
     grpfit.add_argument('--sigrange',        default= None,  help='Stellar sigma range Default = 1,500')
     grpfit.add_argument('--velrange',        default= None,  help='Stellar velocity offset range w.r.t. redshift value in input file. Default = -250,250 \
     							       Very large values could cause issues in the fit. Please use with caution.')
-    grpfit.add_argument('--refit',           default=False, help='If true fit also objects for which a fit already exists. Default=False.')
+    grpfit.add_argument('--refit',           default=False, type=str2bool, help='If True fit also objects for which a fit already exists (e.g. --refit True). Default=False.')
     
     grpplt = parser.add_argument_group('Plot related arguments')
     
@@ -559,7 +569,7 @@ if __name__ == "__main__":
     
         if args.mode =='FIT' or args.mode=='FITSPEC' or args.mode == 'FITPHOT':
          
-         if args.refit ==True or ~(os.path.exists('{0}post_equal_weights.dat'.format(out_fmt.format(obj)))):
+         if args.refit or not os.path.exists('{0}post_equal_weights.dat'.format(out_fmt.format(obj))):
           
           with sps_spec_fitter(this_obj_z, model_file, this_obj_flux, this_obj_err, \
                    this_obj_bands, this_obj_islim, spec_in=spec_file, cropspec=cropspec, \
