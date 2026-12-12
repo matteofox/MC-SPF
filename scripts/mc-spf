@@ -189,7 +189,7 @@ if __name__ == "__main__":
     
     grpfit.add_argument('--solver',    default= 'dynesty',  help='The Nested Sampling code to be used to traverse the parameter space. Default=dynesty. Other Option=multinest, ultranest or polychord')
     grpfit.add_argument('--ncores',    default= 1,   type=int,     help='Number of cores to be used for the Dynesty solver. Default=1')
-    grpfit.add_argument('--nlive',     default= 500,   type=int,   help='Number of live points in the Multinest, UltraNest and PolyChord solvers, default=500')
+    grpfit.add_argument('--nlive',     default= None,  type=int,   help='Number of live points for the solver, default=500 (250 for PolyChord)')
     grpfit.add_argument('--sampeff',   default= 0.7,   type=float, help='Sampling efficiency in the Multinest solver. Lower is more \
                                                                          precise and computationally expensive, default=0.7')
     grpfit.add_argument('--sfhpar1range',    default= None,  help='SFH parameter 1 range. Default = Full range in the model grid')
@@ -228,6 +228,10 @@ if __name__ == "__main__":
     grpout.add_argument('--nsampplot',  default=100, type=int, help='Number of sample SEDs to plot in case writesed is true.')
     
     args = parser.parse_args()
+    
+    #Default number of live points depends on the solver
+    if args.nlive is None:
+       args.nlive = 250 if args.solver == 'polychord' else 500
     
     
     if args.mode =='FITPHOT':
@@ -636,6 +640,7 @@ if __name__ == "__main__":
                 settings.file_root   = pc_root
                 settings.nlive       = args.nlive
                 settings.num_repeats = 2*temp.ndims #PolyChord default is 5*ndims, needed only for very accurate evidences
+                settings.boost_posterior = settings.num_repeats #keep the slice-chain points as extra posterior samples, at no extra cost
                 settings.do_clustering = False
                 settings.cluster_posteriors = False
                 settings.read_resume = False
