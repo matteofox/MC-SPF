@@ -14,6 +14,7 @@ import itertools
 import corner
 
 from mcspf.routines import sps_spec_fitter
+from mcspf.routines import sps_model_library
 from mcspf.routines import sfh as sfh
 from mcspf.utils    import plotspec as pltsp
 from mcspf.utils    import redir_stdout 
@@ -182,6 +183,8 @@ if __name__ == "__main__":
     grpinp.add_argument('--emimodel',  default= '2017',  help="Emission line CLOUDY table (can only be '2017' or '2018') ")
     grpinp.add_argument('--useleitatt',dest='useleitatt',  action = 'store_true', help='If set, use the Leitherer et al. (2002) attenuation curve below 1500A.')
     grpinp.add_argument('--dustemimodel',default= 'DH02',  help="Dust Emission model to be used (can only be 'DH02' or 'DL14')")
+    grpinp.add_argument('--photres',   default= 5000, type=float, help='Maximum resolution R=lambda/dlambda (pixel sampling) of the model grid used for photometry. \
+                                                                  Spectra always use the native resolution of the models. Use 0 for the native grid. Default = 5000')
     grpinp.add_argument('--debug',     dest='debug',  action = 'store_true', help='Verbose mode for debugging.')
     
     
@@ -447,6 +450,12 @@ if __name__ == "__main__":
     print("Fitting {} objects".format(nobj))
     print("Model file {0} ".format(os.path.basename(model_file)))
     
+    #Read the models once, they do not depend on the object and are shared by all the objects
+    models = sps_model_library(model_file, modeldir=modeldir+'Dust_Emi_models/', filtdir=modeldir+'Filters/', \
+               sfh_pars=sfh_pars, sfh_type=sfh_type, sfh_age_par=sfh_age_par, emimodel=args.emimodel, \
+               emimetal=args.emimetal, emimetalinterp=args.emimetalinterp, dustemimodel=args.dustemimodel, \
+               useleitatt=args.useleitatt, photres=args.photres)
+    
     for ind in range(nobj):
         
         obj = objlist[ind]
@@ -593,7 +602,7 @@ if __name__ == "__main__":
                    sfh_age_par = sfh_age_par, dl=dl, sfhpar1range=sfhpar1range, \
                    sfhpar2range=sfhpar2range,sfhpar3range=sfhpar3range,fescrange=fescrange,sigrange=sigrange,\
                    velrange=velrange,avrange=avrange,emimetal=args.emimetal,emimetalinterp=args.emimetalinterp,emimodel=args.emimodel,dustemimodel=args.dustemimodel,\
-                   useleitatt=args.useleitatt, spfunit=spfunit) as temp:
+                   useleitatt=args.useleitatt, spfunit=spfunit, models=models) as temp:
         
               
               if args.solver == 'ultranest':
@@ -694,7 +703,7 @@ if __name__ == "__main__":
                     filtdir=modeldir+'Filters/', modeldir=modeldir+'Dust_Emi_models/', \
                     res_in=res_file, polymax=polymax, cosmo=cosmo, sfh_pars=sfh_pars, sfh_type=sfh_type, \
                     sfh_age_par=sfh_age_par, dl=dl, emimetal=args.emimetal,emimetalinterp=args.emimetalinterp,emimodel=args.emimodel,dustemimodel=args.dustemimodel,\
-                    useleitatt=args.useleitatt, spfunit=spfunit) as temp:
+                    useleitatt=args.useleitatt, spfunit=spfunit, models=models) as temp:
                                 
                 a = SimpleAnalyzer(n_params=temp.ndims, outputfiles_basename=out_fmt.format(obj))
                 values = a.get_equal_weighted_posterior()
@@ -1033,7 +1042,7 @@ if __name__ == "__main__":
                     filtdir=modeldir+'Filters/', modeldir=modeldir+'Dust_Emi_models/', \
                     res_in=res_file, polymax=polymax, cosmo=cosmo, sfh_pars=sfh_pars, sfh_type=sfh_type, \
                     sfh_age_par=sfh_age_par, dl=dl, emimetal=args.emimetal,\
-                    useleitatt=args.useleitatt) as temp:
+                    useleitatt=args.useleitatt, models=models) as temp:
                                 
                 a = SimpleAnalyzer(n_params=ndim, outputfiles_basename=out_fmt.format(obj))
                 values = a.get_equal_weighted_posterior()
@@ -1235,7 +1244,7 @@ if __name__ == "__main__":
                     filtdir=modeldir+'Filters/', modeldir=modeldir+'Dust_Emi_models/', \
                     res_in=res_file, polymax=polymax, cosmo=cosmo, sfh_pars=sfh_pars, sfh_type=sfh_type, \
                     sfh_age_par=sfh_age_par, dl=dl, emimetal=args.emimetal,emimodel=args.emimodel,dustemimodel=args.dustemimodel,\
-                    useleitatt=args.useleitatt, spfunit=spfunit) as temp:
+                    useleitatt=args.useleitatt, spfunit=spfunit, models=models) as temp:
                                 
                 a = SimpleAnalyzer(n_params=temp.ndims, outputfiles_basename=out_fmt.format(obj))
                 values = a.get_equal_weighted_posterior()
@@ -1306,7 +1315,7 @@ if __name__ == "__main__":
                     filtdir=modeldir+'Filters/', modeldir=modeldir+'Dust_Emi_models/', \
                     res_in=res_file, polymax=polymax, cosmo=cosmo, sfh_pars=sfh_pars, sfh_type=sfh_type, \
                     sfh_age_par=sfh_age_par, dl=dl, emimetal=args.emimetal,emimodel=args.emimodel,\
-                    useleitatt=args.useleitatt) as temp:
+                    useleitatt=args.useleitatt, models=models) as temp:
                                 
                 a = SimpleAnalyzer(n_params=temp.ndims, outputfiles_basename=out_fmt.format(obj))
                 values = a.get_equal_weighted_posterior()

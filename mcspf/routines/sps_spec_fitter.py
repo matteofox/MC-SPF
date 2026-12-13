@@ -20,11 +20,12 @@ from astropy.convolution import convolve_fft, convolve
 import numpy.polynomial as poly
 
 from ..utils.magtools  import getmag_spec
-from ..utils.readfilt  import init_filters, get_filter
+from ..utils.readfilt  import get_filter
 from ..utils.sincrebin import sincrebin_single_os as sincrebin
 from ..utils.cbroaden  import broaden
 
 from mcspf.routines import interp as _interp
+from .sps_model_library import sps_model_library
 
 import matplotlib.pyplot as mp
 
@@ -38,7 +39,7 @@ class sps_spec_fitter:
             fit_spec=True, fit_phot=True, priorAext=None,  Gpriors=None, modeldir='./', filtdir='./', dl=None, cosmo=None, \
             sfh_pars=['TAU','AGE'], sfh_type='exp', sfh_age_par = -1, sfhpar1range = None, sfhpar2range=None, sfhpar3range=None, \
             emimodel='2018', emimetal=0.02, emimetalinterp=False, dustemimodel='DH02', avrange=[0.,4.],velrange=[-250.,250.], sigrange = [1,500.], fescrange=[0.,1.],\
-            useleitatt=False, spfunit = 1E-20):
+            useleitatt=False, spfunit = 1E-20, models=None, photres=5000):
         
         """ Class for dealing with MultiNest fitting """
         
@@ -92,293 +93,91 @@ class sps_spec_fitter:
         self.dm = 5.*np.log10(dl*1e5) #DM brings source at 10pc
         self.fscale = 10**(-0.4*self.dm)
 
-        ## read in the pre-computed SPS grid
+        #Read the models that do not depend on the object (stellar populations, emission lines, dust
+        #emission, filter database), unless a model library shared by several objects is given
+        if models is None:
+            models = sps_model_library(phot_mod_file, modeldir=modeldir, filtdir=filtdir, sfh_pars=sfh_pars, \
+                       sfh_type=sfh_type, sfh_age_par=sfh_age_par, emimodel=emimodel, emimetal=emimetal, \
+                       emimetalinterp=emimetalinterp, dustemimodel=dustemimodel, useleitatt=useleitatt, photres=photres)
+        self.models = models
         
-        mfile = fits.open(phot_mod_file)
-        num_ext = len(mfile)
-
-        try:
-          self.mod_lib = mfile[0].header['MODLIB']
-        except:
-          self.mod_lib = 'unk'
+        #Take the model quantities from the library. These are not copies, the arrays are shared 
+        #with the library (and with the other objects), so they must never be modified here.
+        self.mod_lib   = models.mod_lib
+        self.timeunit  = models.timeunit
+        self.sfh_pars  = models.sfh_pars
+        self.sfh_npars = models.sfh_npars
+        self.grid_arr  = models.grid_arr
+        self.par_len   = models.par_len
+        self.interp    = models.interp
+        self.age_grid  = models.age_grid
+        self.phy_grid  = models.phy_grid
+        self.sfh_grid  = models.sfh_grid
+        self.sfh_array = models.sfh_array
+        self.age_max   = models.age_max
         
-        #pull wavelength information from the primary extension of the models
-        wdata = np.array(mfile[0].data, dtype=float)
-        twl = self.airtovac(wdata)
+        #native resolution grid, used for the spectra
+        self.wl_hr       = models.wl_hr
+        self.mod_grid_hr = models.mod_grid_hr
+        self.fym_grid_hr = models.fym_grid_hr
+        self.sps_res_val = models.sps_res_val
         
-        #get the wavelength information for the DH02 templates to stitch the two together
-        dh_wl = np.loadtxt(modeldir+'spectra_{}.dat'.format(dustemimodel), usecols=(0,))*1e4
-        dh_nwl = len(dh_wl)
-
-        #expand wavelength grid to include range covered by DH templates
-        dh_long = (dh_wl > twl.max())
-        self.wl = np.r_[twl, dh_wl[dh_long]]
-        self.red_wl = self.wl * (1.+self.redshift)
-        self.n_wl = len(self.wl)
+        #grid used for photometry (binned to R=photres)
+        self.wl         = models.wl
+        self.n_wl       = models.n_wl
+        self.wl_weights = models.wl_weights
+        self.mod_grid   = models.mod_grid
+        self.fym_grid   = models.fym_grid
+        self.k_cal      = models.k_cal
+        self.lnatt_cal  = models.lnatt_cal
+        self.red_wl     = self.wl * (1.+self.redshift)
         
-
-        #Define number of pars in model grid, and the necessary arrays to store the values
-        self.sfh_pars = sfh_pars
-        self.define_model_grid(mfile, num_ext)
-
-        #self.mod_flux_to_lum = 1.19649518E40 #4*pi*(10pc)**2
+        #Lyman continuum
+        self.wl_lyman      = models.wl_lyman
+        self.ilyman        = models.ilyman
+        self.lyman_weights = models.lyman_weights
+        self.clyman_young  = None 
+        self.clyman_old    = None 
         
-        #Generate output grid and define interpolation routine to be used
-        if self.sfh_npars==1:
-         self.mod_grid = np.zeros((self.par_len[0], self.n_wl), dtype=float)
-         self.age_grid = np.zeros((self.par_len[0], 2),         dtype=float)
-         self.phy_grid = np.zeros((self.par_len[0], 2),         dtype=float) #extra parameters grid
-         self.interp = _interp.interp
-        elif self.sfh_npars==2:
-         self.mod_grid = np.zeros((self.par_len[0], self.par_len[1], self.n_wl), dtype=float)
-         self.age_grid = np.zeros((self.par_len[0], self.par_len[1], 2),         dtype=float)
-         self.phy_grid = np.zeros((self.par_len[0], self.par_len[1], 2),         dtype=float)
-         self.interp = _interp.bi_interp
-        elif self.sfh_npars==3:
-         self.mod_grid = np.zeros((self.par_len[0], self.par_len[1], self.par_len[2], self.n_wl), dtype=float)
-         self.age_grid = np.zeros((self.par_len[0], self.par_len[1], self.par_len[2], 2),         dtype=float)
-         self.phy_grid = np.zeros((self.par_len[0], self.par_len[1], self.par_len[2], 2),         dtype=float)
-         self.interp = _interp.tri_interp
-        else:
-          print('ERROR: We cannot handle SFH grids with more than 3 dimensions. Abort')
-          exit()
+        #emission lines
+        self.emm_scales    = models.emm_scales
+        self.emm_wls       = models.emm_wls
+        self.emm_ages      = models.emm_ages
+        self.emm_ions      = models.emm_ions
+        self.emm_lines_all = models.emm_lines_all
         
-        #Grid where the fractional flux from young populations is stored
-        self.fym_grid = np.zeros_like(self.mod_grid)
+        #dust emission
+        self.dh_alpha   = models.dh_alpha
+        self.dh_dustemm = models.dh_dustemm
+        self.idust      = models.idust
+        self.ndustwin   = models.ndustwin
         
-        for ii in range(1,num_ext):            
-            
-            mdata  = np.array(mfile[ii].data,  dtype=float)
-            
-            mmass  = mfile[ii].header['MSTAR']
-            mmetal = mfile[ii].header['METAL']
-            
-            #This should be cleaned up
-            if sfh_age_par == -1:
-               mage = mfile[ii].header['AGE']
-            elif sfh_age_par >=0 and sfh_age_par<=10:
-               mage = mfile[ii].header[sfh_pars[sfh_age_par]]
-            else:
-               mage = sfh_age_par      
-            
-            pos_tuple = []
-            for jj in range(self.sfh_npars):
-              tmppar = mfile[ii].header[sfh_pars[jj]]
-              pos_tuple.append(np.where(tmppar == self.grid_arr[jj])[0])
-            
-            pos_tuple.append(Ellipsis)
-            pos_tuple = tuple(pos_tuple)
-             
-            self.mod_grid[pos_tuple] = np.interp(self.wl, twl, mdata[:, 0]/mmass, left=0, right=0)
-            self.fym_grid[pos_tuple] = np.interp(self.wl, twl, mdata[:, 1], left=0, right=0)
-            self.age_grid[pos_tuple] = mage
-            self.phy_grid[pos_tuple] = mmass #TODO ALLOW FOR MULTIPLE PARS TO BE STORED
-
-        mfile.close() 
+        #If model units are in Myr modify cosmo age accordingly
+        if self.timeunit == 'Myr':
+           self.gal_age *= 1000
+        self.sfhpar_lims = []
         
-        self.age_max = int(np.nanmax(self.age_grid))
-        self.sfh_array = np.ones((self.age_max), dtype=float)
-        if self.sfh_npars==1:
-         self.sfh_grid = np.zeros((self.par_len[0], self.age_max), dtype=float)
-        elif self.sfh_npars==2:
-         self.sfh_grid = np.zeros((self.par_len[0], self.par_len[1], self.age_max), dtype=float)
-        elif self.sfh_npars==3:
-         self.sfh_grid = np.zeros((self.par_len[0], self.par_len[1], self.par_len[2], self.age_max), dtype=float)
-         
-        #TO HERE
-        
-        if sfh_type=='custom':
-           
-           sfh_mod_file = phot_mod_file.replace('.fits','_sfh.fits')
-           print('      INFO: Reading custom SFH file: {}'.format(sfh_mod_file))
-           if os.path.isfile(sfh_mod_file):
-             self.read_sfh_grid(sfh_mod_file, num_ext)
-        
-        if (self.mod_lib).lower() == 'bc03':
-            #some information on the BC03 spectral resolution (FWHM is 3A in the optical)
-            self.sps_res_val = np.copy(self.wl)/300.
-            self.sps_res_val[(self.wl >= 3200) & (self.wl <= 9500)] = 3.
-        elif (self.mod_lib).lower() == 'cb19':
-            self.sps_res_val = np.zeros_like(self.wl)+2.
-            self.sps_res_val[(self.wl >= 912) & (self.wl <= 3540)] = 1.
-            self.sps_res_val[(self.wl >= 3540) & (self.wl <= 7350)] = 2.5
-            self.sps_res_val[(self.wl >= 7350) & (self.wl <= 9400)] = 1.
-        else: 
-            print('WARNING: Spectral library {} not understood, BC03 resolution will be used for spectral fits.'.format(self.mod_lib))
-            self.sps_res_val = np.copy(self.wl)/300.
-            self.sps_res_val[(self.wl >= 3200) & (self.wl <= 9500)] = 3.
-
-        self.mod_grid[~np.isfinite(self.mod_grid)] = 0.
-        self.fym_grid[~np.isfinite(self.fym_grid)] = 0.
-
-        #pre-compute attenuation curve for photometry
-        self.useleitatt = useleitatt
-        self.k_cal = self._make_dusty(self.wl)
-        
-        #redshift the grid to be used in deriving predicted fluxes, also apply
-        #flux correction to conserve energy
-        #self._redshift_spec()
-        
-        ### for nebular emission ###
-        self.wl_lyman = 912.
-        self.ilyman = np.searchsorted(self.wl, self.wl_lyman, side='left') #wavelength just above Lyman limit
-        self.lycont_wls = np.r_[self.wl[:self.ilyman], np.array([self.wl_lyman])]
-        self.clyman_young = None #A list of two elements, first is for phot, the other for spec
-        self.clyman_old   = None #A list of two elements, first is for phot, the other for spec
-        
-        self.emimodel = emimodel
-        
-        #NOTE: Emission line wavelengths have to be in VACUUM
-        
-        if self.emimodel == '2018':
-         byler_bins = [382,9,7]
-         byler_fname = 'nebular_Byler_mist_2018.lines'
-         metallist = np.array([6.3245e-05,2.0000e-04,3.5565e-04,6.3245e-04,1.1246e-03,2.0000e-03,3.5565e-03,6.3245e-03,1.1246e-02,2.000e-02,3.5565e-02,6.3245e-02])
-         metalstrg = np.array(['-2.5000e+00','-2.0000e+00','-1.7500e+00','-1.5000e+00','-1.2500e+00','-1.0000e+00','-7.5000e-01','-5.0000e-01','-2.5000e-01','0.0000e+00','2.5000e-01','5.0000e-01'])
-        else:
-         byler_bins = [128,10,7]
-         byler_fname = 'nebular_Byler_mist_2017.lines'
-         metallist = np.array([0.00020,0.00063246,0.00209426,0.00526054,0.00814761,0.01002374,0.01261915,0.01588656,0.02,0.02517851,0.03169786])
-         metalstrg = np.array(['-1.9800e+00','-1.5000e+00','-9.8000e-01','-5.8000e-01','-3.9000e-01','-3.0000e-01','-2.0000e-01','-1.0000e-01','0.0000e+00','1.0000e-01','2.0000e-01'])
-        
-        self.emm_scales = np.zeros((byler_bins[2],byler_bins[1],byler_bins[0]), dtype=float)
-        self.emm_wls    = np.zeros(byler_bins[0],        dtype=float)
-        self.emm_ages   = np.zeros(byler_bins[1],        dtype=float)
-        self.emm_ions   = np.zeros(byler_bins[2],        dtype=float)
-        icnt = 0
-        rline = 0
-        iline = 0
-        
-      
-        if not self.emimetalinterp:
-            metind = np.argmin(np.abs(metallist-self.emimetal))
-            print('      INFO: Emission line metallicity requested {}, found {:5.4f}'.format(self.emimetal,metallist[metind]))
-            
-            with open(modeldir+byler_fname,'r') as file:
-                for line in file:
-                    if line[0] != '#':
-                        temp = (line.strip()).split(None)
-                        if not iline: #Read wave line
-                            self.emm_wls[:] = np.array(temp, dtype=float)
-                            iline = 1
-                        else:
-                            if rline: #Read line fluxes
-                                self.emm_scales[icnt%7,icnt//7,:] = np.array(temp, dtype=float)*self.lsun #output should be in erg/s/QHO
-                                icnt += 1
-                            if len(temp) == 3 and temp[0] == metalstrg[metind]:
-                                rline = 1
-                                self.emm_ages[icnt//7] = float(temp[1])/1e6
-                                self.emm_ions[icnt%7]  = float(temp[2])
-                            else:
-                                rline = 0
-        else:
-            if self.emimetal <= metallist[0]:
-                metind1, metind2 = 0, 0
-                weight1, weight2 = 1.0, 0.0
-            elif self.emimetal >= metallist[-1]:
-                metind1 = len(metallist) - 1
-                metind2 = len(metallist) - 1
-                weight1, weight2 = 1.0, 0.0
-            else:
-                metind2 = np.searchsorted(metallist, self.emimetal)
-                metind1 = metind2 - 1
-                weight2 = (self.emimetal - metallist[metind1]) / (metallist[metind2] - metallist[metind1])
-                weight1 = 1.0 - weight2
-            
-            print('      INFO: Emission line metallicity requested: {}. Interpolating between {:5.4f} (w={:.2f}) and {:5.4f} (w={:.2f})'.format(self.emimetal, metallist[metind1], weight1, metallist[metind2], weight2))
-            
-            emm_scales_1 = np.zeros_like(self.emm_scales)
-            emm_scales_2 = np.zeros_like(self.emm_scales)
-            
-            icnt1, icnt2 = 0, 0
-            rline1, rline2 = 0, 0
-            
-            with open(modeldir+byler_fname,'r') as file:
-                for line in file:
-                    if line[0] != '#':
-                        temp = (line.strip()).split(None)
-                        if not iline: #Read wave line
-                            self.emm_wls[:] = np.array(temp, dtype=float)
-                            iline = 1
-                        else:
-                            if rline1: #Read line fluxes
-                                emm_scales_1[icnt1%7,icnt1//7,:] = np.array(temp, dtype=float)*self.lsun
-                                icnt1 += 1
-                            if rline2:
-                                emm_scales_2[icnt2%7,icnt2//7,:] = np.array(temp, dtype=float)*self.lsun
-                                icnt2 += 1
-                                
-                            if len(temp) == 3:
-                                if temp[0] == metalstrg[metind1]:
-                                    rline1 = 1
-                                    self.emm_ages[icnt1//7] = float(temp[1])/1e6
-                                    self.emm_ions[icnt1%7]  = float(temp[2])
-                                else:
-                                    rline1 = 0
-                                    
-                                if temp[0] == metalstrg[metind2]:
-                                    rline2 = 1
-                                    self.emm_ages[icnt2//7] = float(temp[1])/1e6
-                                    self.emm_ions[icnt2%7]  = float(temp[2])
-                                else:
-                                    rline2 = 0
-                            else:
-                                rline1 = 0
-                                rline2 = 0
-
-            self.emm_scales = emm_scales_1 * weight1 + emm_scales_2 * weight2
-        
-        #thb = (self.emm_wls > 4860) & (self.emm_wls < 4864)
-        #tha = (self.emm_wls > 6560) & (self.emm_wls < 6565)
-        #self.emm_scales = np.copy(self.emm_scales) / self.emm_scales[:,:,thb]
-                
-        #mscale     = np.max(self.emm_scales, axis=(0,1))
-        #keep_scale = (mscale > 0.025) & (self.emm_wls<1E5)
-        keep_scale = (self.emm_wls<1E5)
-                
-        self.emm_scales = self.emm_scales[:,:,keep_scale]
-        self.emm_wls    = self.emm_wls[keep_scale]
-                
-        #generate pattern arrays for nebular emission lines
-        dpix = np.diff(self.wl)
-        self.wl_edges  = np.r_[np.array([self.wl[0]-dpix[0]/2.]), np.r_[self.wl[1:]-dpix/2., np.array([self.wl[-1]+dpix[-1]/2.])]]
-        self.res_lines = np.interp(self.emm_wls, self.wl, self.sps_res_val)/2.355
-      
-        self.emm_lines_all = np.zeros((len(self.emm_ions), len(self.emm_ages), len(self.wl)), dtype=float)
-        for jj in range(len(self.emm_ions)):
-          for ii in range(len(self.emm_ages)):
-            this_scale = self.emm_scales[jj,ii,:]
-            self.emm_lines_all[jj,ii,:] = np.sum(this_scale[:,None]*\
-                    np.diff(0.5*(1.+erf((self.wl_edges[None,:]-self.emm_wls[:,None])/\
-                    np.sqrt(2.*self.res_lines**2)[:,None])), axis=1)/np.diff(self.wl_edges), axis=0)
-                
-        #### START LOAD DUST EMISSION TABLES ####
-        #first fetch alpha values
-        self.dh_alpha = np.loadtxt(modeldir+'alpha_{}.dat'.format(dustemimodel), usecols=(0,))
-        self.dh_nalpha = len(self.dh_alpha)
-
-        self.dh_dustemm = np.zeros((self.dh_nalpha, self.n_wl), dtype=float)
-        for ii in range(self.dh_nalpha):
-            tdust = 10**np.loadtxt(modeldir+'spectra_{}.dat'.format(dustemimodel), usecols=(ii+1,))
-            #tdust[dh_wl<5e4] = 0.
-            #Interpolate the models in nu*fnu to the final wave grid, then divide by wave to get flambda
-            self.dh_dustemm[ii,:] = np.interp(self.wl, dh_wl, tdust)/self.wl
-
-        #normalize to Lbol = 1
-        norm = np.trapezoid(self.dh_dustemm, self.wl)
-        self.dh_dustemm /= norm[:,None]
-        
-        #### END LOAD DUST EMISSION TABLES ####        
-                
         self.filters = filter_list #should already correspond to FSPS names
         self.n_bands = len(self.filters)
-        self.bands, self.pivot_wl = self._get_filters()
-        
+        #Filters are computed on the native grid (to sample narrow filters well). The band fluxes are 
+        #computed as np.dot(self.band_matrix, spec): the matrix includes the filter transmission, the 
+        #wavelength and the trapezoid weights in the observed frame (rest frame weights times 1+z), 
+        #summed in the bins of the photometric grid
+        red_wl_hr = self.wl_hr * (1.+self.redshift)
+        self.bands, self.pivot_wl = self._get_filters(red_wl_hr)
+        band_matrix_hr = self.bands * red_wl_hr * models.wl_weights_hr*(1.+self.redshift)
+        self.band_matrix = np.add.reduceat(band_matrix_hr, models.phot_bin_start, axis=1)
+
         #photometric measurements (convert from fnu to flambda)
         #Input at this stage is in erg/cm^2/s/Hz output in erg/cm2/s/A
         self.flux_obs = flux_obs * self.clight/self.pivot_wl**2
         self.eflux_obs = eflux_obs * self.clight/self.pivot_wl**2
+        self.iphot2 = 1./(self.eflux_obs**2)
         self.lim_obs = lim_obs
+        
+        #velocity and gas velocity dispersion limits are defined here as they are also needed by spec_init
+        self.vel_lims = np.array((velrange[0], velrange[1]))
+        self.emmsig_lims = np.array((1.,200.)) 
         
         #if an input spectrum is provided, do additional processes
         if spec_in[0] is not None:
@@ -433,8 +232,6 @@ class sps_spec_fitter:
         self.alpha_lims = np.array((self.dh_alpha[0], self.dh_alpha[-1]))
         self.mass_lims = np.array((3,12))
         self.sig_lims = np.array((sigrange[0], sigrange[1]))
-        self.vel_lims = np.array((velrange[0], velrange[1]))
-        self.emmsig_lims = np.array((1.,200.)) 
         self.emmage_lims = np.array((self.emm_ages.min(), 10))
         self.emmion_lims = np.array((self.emm_ions.min(), self.emm_ions.max()))
         self.fesc_lims = np.array((fescrange[0], fescrange[1]))
@@ -475,80 +272,6 @@ class sps_spec_fitter:
         return self.sfhpar_lims[ind]
 
 
-    def define_model_grid(self, mfile, next):
-    
-        #Pass through extensions to get grid parameters
-        self.sfh_npars = len(self.sfh_pars)
-        ext_sfhpar1, ext_sfhpar2, ext_sfhpar3, ext_metal = [],[],[],[]
-        
-        for ii in range(1,next):
-            if ii==1:
-             try:
-                self.timeunit = mfile[ii].header['AGEUNIT']
-             except:
-                self.timeunit = 'Myr'
-                print('      WARNING: AGEUNIT keyword not found. Using Myr')
-            
-            _par1   = mfile[ii].header[self.sfh_pars[0]]
-            ext_sfhpar1.append(float(_par1))
- 
-            if self.sfh_npars>=2:
-               _par2   = mfile[ii].header[self.sfh_pars[1]] 
-               ext_sfhpar2.append(float(_par2))
-            
-            if self.sfh_npars>=3:
-              _par3   = mfile[ii].header[self.sfh_pars[2]] 
-              ext_sfhpar3.append(float(_par3))
-
-        #If model units are in Myr modify cosmo age accordingly
-        if self.timeunit == 'Myr':
-           self.gal_age *= 1000
-        
-        self.grid_arr  = [np.unique(ext_sfhpar1),np.unique(ext_sfhpar2),np.unique(ext_sfhpar3)]
-        self.sfhpar_lims = []
-                
-        self.par_len = [len(self.grid_arr[k]) for k in range(self.sfh_npars)]
-
-
-    def read_sfh_grid(self, sfh_mod_file, num_ext):
-        
-        sfile = fits.open(sfh_mod_file)
-        for ii in range(1,num_ext):            
-        
-          sdata   = np.array(sfile[ii].data,  dtype=float)
-          
-          slength = sfile[ii].header['NAXIS2']
-          
-          pos_tuple = []
-          for jj in range(self.sfh_npars):
-              tmppar = sfile[ii].header[self.sfh_pars[jj]]
-              pos_tuple.append(np.where(tmppar == self.grid_arr[jj])[0])
-            
-          pos_tuple.append(Ellipsis)
-          pos_tuple = tuple(pos_tuple)
-             
-          if slength>=self.age_max:
-            tmparr = sdata[:self.age_max,1]
-          else:
-            tmparr = np.zeros(self.age_max)
-            tmparr[:slength] = sdata[:,1]
-            ratio_extrap = sdata[-1,1]/sdata[-2,1]
-            for ss in range(slength, np.min((slength+1000,self.age_max-1))):
-               tmparr[ss] = tmparr[ss-1]*ratio_extrap
-          
-          self.sfh_grid[pos_tuple] = tmparr
-
-        #Template SFH taken at the first node of the model grid. It is only used by the
-        #analytic SFH functions. Index it generically so that it works for grids with
-        #1, 2 or 3 SFH parameters: a hardcoded [0,0,:] returned a 2D array for
-        #3-parameter grids. Copy it so callers cannot modify sfh_grid in place.
-        self.sfh_array = np.copy(self.sfh_grid[(0,)*self.sfh_npars])
-          
-          #mp.plot(np.arange(14000),tmparr)
-          #mp.plot(sdata[:,1])
-          #mp.show()           
-        
-        
     def spec_init(self, specfile, resfile, polymax, cropspec):
 
         #so it can be used in the fit           
@@ -618,11 +341,11 @@ class sps_spec_fitter:
         log_noise = log_noise/spec_norm
                 
         #Prepare absorption profile (wave must be rest)    
-        spec_k_cal = self._make_dusty((10**log_wl)/(1+self.redshift))
+        spec_k_cal = self.models._make_dusty((10**log_wl)/(1+self.redshift))
 
-        #Now work through the models
-        use_wl = (self.wl > 900) & (self.wl < 20000)
-        model_spec_wl = self.wl[use_wl] * (1+self.redshift)
+        #Now work through the models (at their native resolution, the _hr grid)
+        use_wl = (self.wl_hr > 900) & (self.wl_hr < 20000)
+        model_spec_wl = self.wl_hr[use_wl] * (1+self.redshift)
         log_model_wl = np.arange(np.log10(model_spec_wl[0]),np.log10(model_spec_wl[-1])+dlam_log/2., dlam_log)
         log_model_wl_edges = np.r_[log_model_wl-dlam_log/2., log_model_wl[-1:]+dlam_log/2.]
         n_model_wl = len(log_model_wl)
@@ -633,7 +356,7 @@ class sps_spec_fitter:
         goodpix_spec[log_wl > max(log_model_wl)] = False
                 
         #spectral resolutions in FWHM in A, for observations interpolate at observed-frame waves
-        sps_res = np.interp(10**log_wl, self.red_wl, self.sps_res_val) 
+        sps_res = np.interp(10**log_wl, self.wl_hr*(1+self.redshift), self.sps_res_val) 
         obs_res = np.interp(10**log_wl, lsf_wl, lsf_res)
                 
         kms2pix = np.log(10)*self.clight*dlam_log/1e13
@@ -663,8 +386,8 @@ class sps_spec_fitter:
         
         for it in itertools.product(*tmprange):
             fullit = it + (Ellipsis,)
-            this_templ = self.mod_grid[fullit]  
-            this_young = self.fym_grid[fullit] * this_templ
+            this_templ = self.mod_grid_hr[fullit]  
+            this_young = self.fym_grid_hr[fullit] * this_templ
             log_spec  = np.interp(10**log_model_wl,  model_spec_wl, this_templ[use_wl]/(1+self.redshift))
             log_young = np.interp(10**log_model_wl,  model_spec_wl, this_young[use_wl]/(1+self.redshift))
 
@@ -672,8 +395,13 @@ class sps_spec_fitter:
             log_fysp_grid[fullit] = log_young/log_spec
         
 
-        #cut down emission line arrays for the spectral grid
-        log_emm_use = (self.emm_wls*(1+self.redshift) > 10**log_model_wl[0]) & (self.emm_wls*(1+self.redshift) < 10**log_model_wl[-1])
+        #cut down emission line arrays for the spectral grid. Lines further than 10 sigma (for the 
+        #largest velocity and line width) from the observed range give exactly zero flux and are not used
+        vmax = np.max(np.abs(self.vel_lims)) + 10.*np.sqrt(self.emmsig_lims[1]**2 + np.nanmax(obs_kms)**2)
+        vmax_frac = vmax/(self.clight/1e13)
+        emm_obs_wls = self.emm_wls*(1+self.redshift)
+        log_emm_use = (emm_obs_wls > 10**log_model_wl[0]) & (emm_obs_wls < 10**log_model_wl[-1]) & \
+                      (emm_obs_wls*(1+vmax_frac) > 10**log_wl_edges[0]) & (emm_obs_wls*(1-vmax_frac) < 10**log_wl_edges[-1])
         log_emm_wls = self.emm_wls[log_emm_use] *(1+self.redshift)
         log_emm_scales = self.emm_scales[:,:,log_emm_use]
         
@@ -681,7 +409,8 @@ class sps_spec_fitter:
         #thb = np.where((log_emm_wls/(1+self.redshift) > 4858) & (log_emm_wls/(1+self.redshift) < 4864))
         #print tha, thb
         
-        diff_pix = (log_model_wl_edges[None,:] - np.log10(log_emm_wls)[:,None])/dlam_log #in pixels
+        #only the first npix_obj+1 edges of the model grid are used (they are shifted to the observed edges by vsys_pix)
+        diff_pix = (log_model_wl_edges[None,:npix_obj+1] - np.log10(log_emm_wls)[:,None])/dlam_log #in pixels
         vsys_pix = (log_model_wl[0] - log_wl[0])*np.log(10)*self.clight/kms2pix/1e13
         
         #Add relevant values to arrays
@@ -711,28 +440,6 @@ class sps_spec_fitter:
         self.scaled_lambda.append(scaled_lambda)
         self.diff_pix.append(diff_pix)
         self.vsys_pix.append(vsys_pix)
-    
-    def vactoair(self, linLam):
-        """Convert vacuum wavelengths to air wavelengths using the conversion
-        given by Morton (1991, ApJS, 77, 119).
-
-        """
-        wave2 = np.asarray(linLam, dtype=float)**2
-        fact = 1. + 2.735182e-4 + 131.4182/wave2 + 2.76249e8/(wave2*wave2)
-        return linLam/fact
-
-
-    def airtovac(self, linLam):
-        """Convert air wavelengths to vacuum wavelengths using the conversion
-        given by Morton (1991, ApJS, 77, 119).
-
-        """
-        sigma2 = np.asarray(1E4/linLam, dtype=float)**2
-        
-        fact = 1. + 6.4328e-5 + 2.949281e-2/(146.-sigma2) + 2.5540e-4/(41.-sigma2)
-        fact[linLam < 2000] = 1.0
-        
-        return linLam*fact
     
     def _scale_cube_dy(self, cube):
 
@@ -784,54 +491,15 @@ class sps_spec_fitter:
 
         return tmpl[:self.n_model_wl[spid]]
 
-    def _make_dusty(self, wl):
-        
-        n_wl = len(wl)
-        k_cal = np.zeros(n_wl, dtype=float)
-
-        #compute attenuation assuming Calzetti+ 2000 law
-        #single component 
-
-        R = 4.05
-        div = wl.searchsorted(6300., side='left')
-        
-        #Longer than 6300
-        k_cal[div:] = 2.659*( -1.857 + 1.04*(1e4/wl[div:])) + R
-        #Shorter than 6300
-        k_cal[:div] = 2.659*(-2.156 + 1.509*(1e4/wl[:div]) - 0.198*(1e4/wl[:div])**2 + 0.011*(1e4/wl[:div])**3) + R
-        
-
-        #IF REQUESTED Use leiterer 2002 formula below 1500A
-        if self.useleitatt:
-          div = wl.searchsorted(1500., side='left')
-          #Shorter than 1500
-          k_cal[:div] = (5.472 + 0.671e4 / wl[:div] - 9.218e5 / wl[:div] ** 2 + 2.620e9 / wl[:div] ** 3)
-
-        #Fix negative values with zeros
-        zero = bisect_left(-k_cal, 0.)
-        k_cal[zero:] = 0.
-
-        #2175A bump
-        #eb = 1.0
-        k_bump = np.zeros(n_wl, dtype=float)
-        #k_bump[:] = eb*(wl*350)**2 / ((wl**2 - 2175.**2)**2 + (wl*350)**2)
-        
-        #k_tot is the total selective attenuation A(lam)/E(B-V).
-        #For calzetti R(V) = A(V)/E(B-V)
-        k_tot = k_cal + k_bump 
-                
-        #Return 0.4*A(lam)/A(V)
-        return 0.4*(k_cal+ k_bump)/R
-
-
-    def _get_filters(self):
+    def _get_filters(self, red_wl):
+        #red_wl is the observed frame wavelength grid on which the filters are computed
         #fetch filter transmission curves from FSPS
         #normalize and interpolate onto standard grid
-        bands = np.zeros((self.n_bands, self.n_wl), dtype=float)
+        bands = np.zeros((self.n_bands, len(red_wl)), dtype=float)
         pivot = np.zeros(self.n_bands, dtype=float)
         
-        #lookup for filter number given name
-        filters_db = init_filters(self.filtdir)
+        #lookup for filter number given name (the database is read once in the model library)
+        filters_db = self.models.filters_db
         
         for ii, filt in enumerate(self.filters):
             
@@ -841,23 +509,23 @@ class sps_spec_fitter:
             fobj = get_filter(filters_db, filt)
             fwl, ftrans = fobj.transmission
             ftrans = np.maximum(ftrans, 0.)
-            trans_interp = np.asarray(np.interp(self.red_wl, fwl, ftrans, left=0., right=0.), dtype=float) 
+            trans_interp = np.asarray(np.interp(red_wl, fwl, ftrans, left=0., right=0.), dtype=float) 
 
             #normalize transmission
-            ttrans = np.trapezoid(np.copy(trans_interp)*self.red_wl, self.red_wl) #for integrating f_lambda
+            ttrans = np.trapezoid(np.copy(trans_interp)*red_wl, red_wl) #for integrating f_lambda
             if ttrans < self.small_num: ttrans = 1.
             ntrans = np.maximum(trans_interp / ttrans, 0.0)
             
             if 'mips' in filt:
-                td = np.trapezoid(((fobj.lambda_eff/self.red_wl)**(2.))*ntrans*self.red_wl, self.red_wl)
+                td = np.trapezoid(((fobj.lambda_eff/red_wl)**(2.))*ntrans*red_wl, red_wl)
                 ntrans = ntrans/max(1e-70,td)
 
             if 'irac' in filt or 'pacs' in filt or 'spire' in filt or 'iras' in filt: 
-                td = np.trapezoid(((fobj.lambda_eff/self.red_wl)**(1.))*ntrans*self.red_wl, self.red_wl)
+                td = np.trapezoid(((fobj.lambda_eff/red_wl)**(1.))*ntrans*red_wl, red_wl)
                 ntrans = ntrans/max(1e-70,td)
             
             #Calculate pivot wavelength following equation lam_pivot from SVO filter service
-            pivot_wl = np.sqrt(np.trapezoid(ntrans*self.red_wl, self.red_wl) / np.trapezoid(ntrans / self.red_wl, self.red_wl))
+            pivot_wl = np.sqrt(np.trapezoid(ntrans*red_wl, red_wl) / np.trapezoid(ntrans / red_wl, red_wl))
             bands[ii,:] = ntrans
             pivot[ii] = pivot_wl
         
@@ -867,16 +535,15 @@ class sps_spec_fitter:
         
         #compute observed frame magnitudes and fluxes, return what has been requested
         
-        tflux = np.zeros(self.n_bands, dtype=float)
+        #trapezoid integral of bands*spec*red_wl over red_wl (as done by getmag_spec)
+        tflux = np.dot(self.band_matrix, spec)
 
-        getmag_spec(self.red_wl, np.einsum('ji,i->ij', self.bands, spec*self.red_wl), self.n_bands, tflux)
-        
         if not ret_flux:
             tmag = -2.5*np.log10(tflux*self.fscale) - 48.6
             if np.all(tflux) > 0:
                 return tmag
             else:
-                tmag[flux <= 0] = -99.
+                tmag[tflux <= 0] = -99.
                 return tmag
         
         #Return fluxes in erg/s/cm^2/A
@@ -910,10 +577,16 @@ class sps_spec_fitter:
         return -np.inf
 
     def lnlhood_worker(self, p):
-        
+
         spec_lhood = 0
         phot_lhood = 0
-                
+
+        #### APPLY THE PRIOR FIRST, no need to compute the models outside of it #####
+        pr = self.lnprior(p, self.ndims)
+
+        if not np.isfinite(pr):
+            return -np.inf
+
         if self.fit_spec == True:
           
           for ss in range(self.n_spec):
@@ -934,8 +607,8 @@ class sps_spec_fitter:
           if np.all(model_phot == 0.) or np.any(~np.isfinite(model_phot)):
              return -np.inf
 
-          iphot2 = 1./(self.eflux_obs**2)
-         
+          iphot2 = self.iphot2
+
           if np.sum(self.lim_obs):
              terf = 0.5*(1.+erf((self.eflux_obs-model_phot)/np.sqrt(2.)/self.eflux_obs))[self.lim_obs == 1]
              if np.any(terf == 0):
@@ -946,13 +619,7 @@ class sps_spec_fitter:
                          np.nansum(np.log(terf))
           else:
              phot_lhood = -0.5*np.nansum(((iphot2*(self.flux_obs-model_phot)**2) - np.log(iphot2) + np.log(2.*np.pi)))
-        
-        #### APPLY THE PRIOR HERE  #####
-        pr = self.lnprior(p, self.ndims)
-        
-        if not np.isfinite(pr):
-            return -np.inf
-        
+
         return spec_lhood + phot_lhood + pr
     
     #This should be used with Dynesty
@@ -986,9 +653,9 @@ class sps_spec_fitter:
 
     def _get_clyman(self, spec, fesc): #compute number of Lyman continuum photons
         #spectrum in erg/s/cm2/A so it returns the flux of ionizing photons not the rate
-        lycont_spec = np.interp(self.lycont_wls, self.wl, spec) 
-        nlyman = np.trapezoid(lycont_spec*self.lycont_wls, self.lycont_wls)/self.h/self.clight
- 
+        #only the first ilyman+1 pixels are used, so spec can also be cut at that length
+        nlyman = np.dot(self.lyman_weights, spec[:self.ilyman+1])
+
         #modify input spectrum to remove photons 
         if fesc>0:
            spec[:self.ilyman] *= fesc
@@ -1019,7 +686,7 @@ class sps_spec_fitter:
         #print(t1, t2, temp_emm_scales[t1], temp_emm_scales[t2])
                 
         emm_grid = np.sum(temp_emm_scales[:,None]*\
-                np.diff(0.5*(1.+erf((self.diff_pix[spid]-vel_pix)[:,:self.npix_obj[spid]+1]/np.sqrt(2.)/sigma_pix)), axis=1)/\
+                np.diff(0.5*(1.+erf((self.diff_pix[spid]-vel_pix)/np.sqrt(2.)/sigma_pix)), axis=1)/\
                 np.diff(10**self.log_wl_edges[spid])[None,:], axis=0)
         
         return emm_grid
@@ -1032,20 +699,23 @@ class sps_spec_fitter:
         isfh = tuple(p[:self.sfh_npars])
         iav, iav_ext, _, ilmass, isig, ivel, isig_gas, iage_gas, iion_gas, ifesc, ilnf0, ilnf1 = p[self.sfh_npars:ndim] 
         
-        #interpolate the full photometric grid (non redshifted for lyman continuum photons)
-        spec_model = self.interp(self.mod_grid, isfh, self.grid_arr)
-        frac_model = self.interp(self.fym_grid, isfh, self.grid_arr)
+        #interpolate the photometric grid (non redshifted) only up to the Lyman limit,
+        #as it is only needed for the lyman continuum photons (this part of the grid is not binned)
+        spec_model = self.interp(self.mod_grid[...,:self.ilyman+1], isfh, self.grid_arr)
+        frac_model = self.interp(self.fym_grid[...,:self.ilyman+1], isfh, self.grid_arr)
 
         #get number of lyman continuum photons
         self.clyman_young, temp_young = self._get_clyman(spec_model*frac_model, ifesc)
         self.clyman_old,   temp_old   = self._get_clyman(spec_model*(1.-frac_model), ifesc)
-        
+
         #build the emission line arrays and attenuate given Av and A_extra
         emm_lines_spec     = self._make_spec_emm(ivel, isig_gas, iage_gas, iion_gas, spid)
         emm_young, emm_old = self._get_nebular(emm_lines_spec)
-        
+
         #Fobs = Fint*10^(-0.4*Alam/Av*Av)
-        dusty_emm = ((10**(-iav*self.spec_k_cal[spid]) * emm_old) + (10**(-(iav+iav_ext)*self.spec_k_cal[spid]) * emm_young))
+        att_old   = 10**(-iav*self.spec_k_cal[spid])
+        att_young = 10**(-(iav+iav_ext)*self.spec_k_cal[spid])
+        dusty_emm = att_old * emm_old + att_young * emm_young
         
         #interpolate the spectral model grid to given values (this is in the observed frame, i.e. redshifted)
         hr_spec_model = self.interp(self.log_spec_grid[spid], isfh, self.grid_arr)
@@ -1060,7 +730,7 @@ class sps_spec_fitter:
               spec_young = broaden(spec_young, self.kernel_kms[spid]/self.kms2pix[spid])
               spec_old   = broaden(spec_old,   self.kernel_kms[spid]/self.kms2pix[spid])
                         
-        dusty_spec = ((10**(-iav*self.spec_k_cal[spid]) * spec_old) + (10**(-(iav+iav_ext)*self.spec_k_cal[spid]) * spec_young))
+        dusty_spec = att_old * spec_old + att_young * spec_young
                 
         #rescaled variance
         if spid==0:
@@ -1120,48 +790,62 @@ class sps_spec_fitter:
         #Send model to observed frame, scale flux down and wave up (wave is pre computed as self.wl_red)
         tot_young = (temp_young+emm_young) / (1+self.redshift)
         tot_old   = (temp_old  +emm_old) / (1+self.redshift)
-        
+
         #attenuate photometry spectrum, k_cal is precomputed in the rest frame as it should be
-        self.dusty_phot_young = (10**(-(iav+iav_ext)*self.k_cal) * (tot_young))
-        self.dusty_phot_old   = (10**(-iav*self.k_cal) * (tot_old))
+        #att_old is 10**(-iav*k_cal) and att_young is 10**(-(iav+iav_ext)*k_cal)
+        att_old   = np.exp(iav*self.lnatt_cal)
+        att_young = att_old * np.exp(iav_ext*self.lnatt_cal)
+
+        self.dusty_phot_young = att_young * tot_young
+        self.dusty_phot_old   = att_old * tot_old
         self.dusty_phot       = self.dusty_phot_young + self.dusty_phot_old
-        
+
         #### THERMAL DUST EMISSION ####
-        lbol_init = np.trapezoid(temp_young+temp_old+emm_young+emm_old, self.wl)
-        lbol_att  = np.trapezoid(self.dusty_phot, self.wl)
+        #Energy balance: both luminosities are computed from the spectra already divided by (1+z),
+        #so the absorbed energy has the same units as dusty_phot. (Before Dec 2026 lbol_init was not
+        #divided by (1+z), which overestimated the dust emission of objects at z>0)
+        lbol_init = np.dot(self.wl_weights, tot_young+tot_old)
+        lbol_att  = np.dot(self.wl_weights, self.dusty_phot)
 
         dust_emm = (lbol_init - lbol_att)
-        tdust_phot = _interp.interp(self.dh_dustemm, (ialpha,), (self.dh_alpha,))
 
-        #remove stellar component which is included in dale models
-        mask_pixels = (self.wl >= 2.5e4) & (self.wl <= 3e4)
-        scale = np.sum(spec_model[mask_pixels]*tdust_phot[mask_pixels]) / np.sum(spec_model[mask_pixels]*spec_model[mask_pixels])
-        
-        tdust_phot -= scale*spec_model
-        tdust_phot[(self.wl < 2.5e4) | (tdust_phot < 0.)] = 0.
-        
-        norm = np.trapezoid(tdust_phot, self.wl) 
+        #The dust emission is zero below 2.5um, so it is computed only from pixel idust onwards
+        ir_weights = self.wl_weights[self.idust:]
+        ir_att_old = att_old[self.idust:]
+        ir_model   = spec_model[self.idust:]
+        tdust_phot = _interp.interp(self.dh_dustemm[:,self.idust:], (ialpha,), (self.dh_alpha,))
 
-        dust_phot = np.copy(tdust_phot) * dust_emm / norm
-        tdust_phot = 0.
+        #remove stellar component which is included in dale models (2.5-3um window)
+        win = self.ndustwin
+        scale = np.sum(ir_model[:win]*tdust_phot[:win]) / np.sum(ir_model[:win]*ir_model[:win])
+
+        tdust_phot -= scale*ir_model
+        tdust_phot[tdust_phot < 0.] = 0.
+
+        norm = np.dot(ir_weights, tdust_phot)
+
+        dust_phot = tdust_phot * dust_emm / norm
+        tdust_phot = np.zeros_like(dust_phot)
         icnt = 0.
         lboln, lbolo = 0, 1e5
-        
+
         while (lbolo-lboln) > 1e-15 and icnt < 5:
-            idust_phot = np.copy(dust_phot)
-            dust_phot = dust_phot * 10**(-iav*self.k_cal)
+            lbolo = np.dot(ir_weights, dust_phot)
+            dust_phot = dust_phot * ir_att_old
 
             tdust_phot += dust_phot
-            
-            lboln = np.trapezoid(dust_phot, self.wl)
-            lbolo = np.trapezoid(idust_phot, self.wl)
-            dust_phot = np.maximum(tdust_phot*(lbolo-lboln)/norm, self.small_num) 
+
+            lboln = np.dot(ir_weights, dust_phot)
+            dust_phot = np.maximum(tdust_phot*(lbolo-lboln)/norm, self.small_num)
             icnt += 1
 
-        self.dusty_phot_dust = tdust_phot
-        flux_model = self._get_mag_single(self.dusty_phot+tdust_phot)
+        self.dusty_phot_dust = np.zeros(self.n_wl, dtype=float)
+        self.dusty_phot_dust[self.idust:] = tdust_phot
 
-        return flux_model*(10**ilmass), (self.dusty_phot+tdust_phot)*(10**ilmass)
+        total_phot = self.dusty_phot + self.dusty_phot_dust
+        flux_model = self._get_mag_single(total_phot)
+
+        return flux_model*(10**ilmass), total_phot*(10**ilmass)
 
     def _poly_norm(self, spectrum, noise, degree, spid):
         good = np.isfinite(noise) & np.isfinite(spectrum) & (noise > 0) & self.goodpix_spec[spid]

@@ -61,11 +61,12 @@ mc-spf <CATALOG> <FILTERS> <MODE> [OPTIONS]
 ### Key Options
 
 -   `--outdir <DIR>`: Directory for output files (default: `./`).
--   `--solver <SOLVER>`: Choose nested sampling backend. Options: `dynesty` (default), `multinest`, `ultranest`.
+-   `--solver <SOLVER>`: Choose nested sampling backend. Options: `dynesty` (default), `multinest`, `ultranest`, `polychord` (MPI with `mpirun`).
 -   `--ncores <N>`: Number of cores to use for `dynesty` solver (default: 1).
 -   `--objlist <ID>`: Run only for specific object IDs (comma-separated, e.g., `1741,770`).
 -   `--nlive <N>`: Number of live points for the sampler (default: 500).
 -   `--sampeff <FLOAT>`: Sampling efficiency (default: 0.7).
+-   `--photres <R>`: Maximum resolution R=lambda/dlambda (pixel sampling) of the model grid used for photometry (default: 5000, 0 for the native grid). Spectra always use the native resolution of the models.
 -   `--write_models`: Write best-fit model spectra to FITS files.
     Use '-h' to see more options.
 
