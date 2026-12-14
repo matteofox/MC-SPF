@@ -148,6 +148,62 @@ def fwriteresults(plotdir, fit_file, temp, parameters, percs, perclsfr, Ndet, Nb
 
 
 
+def thin_line(x, y, xmin, xmax, logx=False, nbin=500):
+    #Reduce the number of points of a line before plotting it, to keep vector (pdf) plots small.
+    #1) Points outside xmin-xmax are dropped. One extra point is kept on each side, so the line reaches the axis edge.
+    #2) The x range is split in nbin bins of equal width on the plot (in log(x) if logx is True).
+    #   In bins with more than 2 points only the lowest and the highest point are kept.
+    #   A bin is about as wide as the plotted line, so the line looks the same and
+    #   narrow features (emission lines, bursts) are not lost.
+    
+    #Work with x in increasing order, flip back at the end if needed
+    flip = x[0] > x[-1]
+    if flip:
+       x = x[::-1]
+       y = y[::-1]
+    
+    inrange = np.nonzero((x >= min(xmin, xmax)) & (x <= max(xmin, xmax)))[0]
+    if len(inrange) == 0:
+       return x[:0], y[:0]
+    
+    istart = max(inrange[0]-1, 0)
+    iend   = min(inrange[-1]+2, len(x))
+    x = x[istart:iend]
+    y = y[istart:iend]
+    
+    if len(x) > 2*nbin:
+       
+       if logx:
+          xplot = np.log10(x)
+       else:
+          xplot = x
+       
+       #Index of the first point of each bin
+       edges = np.linspace(xplot[0], xplot[-1], nbin+1)
+       ibin  = np.r_[0, np.searchsorted(xplot, edges[1:-1]), len(x)]
+       
+       #Always keep the first and last point
+       keep = [0, len(x)-1]
+       for ii in range(nbin):
+           i0, i1 = ibin[ii], ibin[ii+1]
+           if i1-i0 <= 2:
+              keep.extend(range(i0, i1))
+           else:
+              keep.append(i0+np.argmin(y[i0:i1]))
+              keep.append(i0+np.argmax(y[i0:i1]))
+       
+       #Sort the points and remove duplicates
+       keep = np.unique(keep)
+       x = x[keep]
+       y = y[keep]
+    
+    if flip:
+       x = x[::-1]
+       y = y[::-1]
+    
+    return x, y
+
+
 def str2bool(value):
     #Parse command-line booleans such as True/False, yes/no, 1/0
     if isinstance(value, bool):
@@ -920,23 +976,32 @@ if __name__ == "__main__":
                 rsamples = np.random.randint(values.shape[0], size=args.nsampplot)
                 phxmin = 0.8*np.nanmin(temp.pivot_wl/1e4)
                 phxmax = 1.2*np.nanmax(temp.pivot_wl/1e4)
-    
-                npoints = len(temp.dusty_phot_young[(temp.red_wl/1e4 > phxmin) & (temp.red_wl/1e4 < phxmax)])
-                if npoints > 5000:
-                    stride = int(npoints/5000)
+
+                if args.phxrange != None:
+                   phxrange = np.array((args.phxrange).split(','), dtype=float)/1e4
                 else:
-                    stride = 1    
-                                
+                   phxrange = np.array([phxmin,phxmax])
+
+                #Time range of the SFH panel, used also to thin the SFH lines
+                if args.timerange != None:
+                   timerange = np.array((args.timerange).split(','), dtype=float)
+                else:
+                   timerange = np.array([-np.inf,np.inf])
+
                 sfh_array = np.zeros((14000,args.nsampplot))
-                age_array = np.zeros(args.nsampplot, dtype=int) 
+                age_array = np.zeros(args.nsampplot, dtype=int)
                 for ind,ii in enumerate(rsamples):
                     tsamp = values[ii,:-1]
                     tflux, tphot = temp.reconstruct_phot(tsamp, temp.ndims)
 
-                    ax1.plot(temp.red_wl/1e4, tphot*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, color='firebrick', alpha=0.1, lw=0.6, rasterized=args.rasterize)
-                    ax1.plot(temp.red_wl/1e4, temp.dusty_phot_young*10**tsamp[mstarind]*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, color='blue', alpha=0.1, lw=0.6, rasterized=args.rasterize)
-                    ax1.plot(temp.red_wl/1e4, temp.dusty_phot_old*10**tsamp[mstarind]*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, color='red' , alpha=0.1, lw=0.6, rasterized=args.rasterize)
-                    
+                    #Only the points needed for the plot are passed to matplotlib (see thin_line)
+                    xp, yp = thin_line(temp.red_wl/1e4, tphot*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, phxrange[0], phxrange[1], logx=True)
+                    ax1.plot(xp, yp, color='firebrick', alpha=0.1, lw=0.6, rasterized=args.rasterize)
+                    xp, yp = thin_line(temp.red_wl/1e4, temp.dusty_phot_young*10**tsamp[mstarind]*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, phxrange[0], phxrange[1], logx=True)
+                    ax1.plot(xp, yp, color='blue', alpha=0.1, lw=0.6, rasterized=args.rasterize)
+                    xp, yp = thin_line(temp.red_wl/1e4, temp.dusty_phot_old*10**tsamp[mstarind]*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, phxrange[0], phxrange[1], logx=True)
+                    ax1.plot(xp, yp, color='red' , alpha=0.1, lw=0.6, rasterized=args.rasterize)
+
                     #Make this array in Myr
                     #if temp.timeunit =='Myr':
                     #   age_array = np.arange(int(tsamp[1]))
@@ -951,16 +1016,18 @@ if __name__ == "__main__":
                        tmp_sfh = sfh_func(np.copy(temp.sfh_array), tsamp[1],tsamp[0])*10**(tsamp[mstarind])/mstars
                        age_array[ind] = len(tmp_sfh)
                        sfh_array[:age_array[ind],ind] = tmp_sfh
-                       ax4.plot(np.arange(age_array[ind]), tmp_sfh,color='black', alpha=0.1, lw=0.6, rasterized=args.rasterize)
+                       xp, yp = thin_line(np.arange(age_array[ind]), tmp_sfh, timerange[0], timerange[1])
+                       ax4.plot(xp, yp, color='black', alpha=0.1, lw=0.6, rasterized=args.rasterize)
                     else:
                        mstars = temp._get_mstars(tsamp)
                        tmp_sfh, tmp_age = temp.reconstruct_sfh(tsamp, temp.ndims)
                        age_array[ind] = int(tmp_age)
                        sfh_array[:len(tmp_sfh),ind] = tmp_sfh[:len(tmp_sfh)]*10**(tsamp[mstarind])/mstars
-                       try:
-                         ax4.plot(np.arange(age_array[ind]), sfh_array[:len(tmp_sfh),ind],color='black', alpha=0.1, lw=0.6, rasterized=args.rasterize)
-                       except:
-                         ax4.plot(np.arange(len(tmp_sfh)), sfh_array[:len(tmp_sfh),ind],color='black', alpha=0.1, lw=0.6, rasterized=args.rasterize)
+                       if len(tmp_sfh) == age_array[ind]:
+                         xp, yp = thin_line(np.arange(age_array[ind]), sfh_array[:len(tmp_sfh),ind], timerange[0], timerange[1])
+                       else:
+                         xp, yp = thin_line(np.arange(len(tmp_sfh)), sfh_array[:len(tmp_sfh),ind], timerange[0], timerange[1])
+                       ax4.plot(xp, yp, color='black', alpha=0.1, lw=0.6, rasterized=args.rasterize)
     
                 if args.writesfh:
                    fwritesfh(sfh_array, age_array, obj, args.nsampwrite)
@@ -976,13 +1043,7 @@ if __name__ == "__main__":
                 else:
                    phyrange = np.array([1e6,2e11])
                 
-                if args.phxrange != None:
-                   phxrange = np.array((args.phxrange).split(','), dtype=float)/1e4
-                else:
-                   phxrange = np.array([phxmin,phxmax])
-    
                 if args.timerange != None:
-                   timerange = np.array((args.timerange).split(','), dtype=float)
                    ax4.set_xlim(timerange)
                    
                    if args.debug:
@@ -1214,19 +1275,17 @@ if __name__ == "__main__":
                 phxmin = 0.8*np.min(temp.pivot_wl/1e4)
                 phxmax = 1.2*np.nanmax(temp.pivot_wl/1e4)
     
-                npoints = len(temp.dusty_phot_young[(temp.red_wl/1e4 > phxmin) & (temp.red_wl/1e4 < phxmax)])
-                if npoints > 5000:
-                    stride = int(npoints/5000)
-                else:
-                    stride = 1    
-                                
                 for ii in rsamples:
                     tsamp = values[ii,:-1]
                     tflux, tphot = temp.reconstruct_phot(tsamp, ndim)
                     
-                    ax1.plot(temp.red_wl/1e4, tphot*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, color='firebrick', alpha=0.1, lw=0.6, rasterized=args.rasterize)
-                    ax1.plot(temp.red_wl/1e4, temp.dusty_phot_young*10**tsamp[5]*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, color='blue', alpha=0.1, lw=0.6, rasterized=args.rasterize)
-                    ax1.plot(temp.red_wl/1e4, temp.dusty_phot_old*10**tsamp[5]*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, color='red' , alpha=0.1, lw=0.6, rasterized=args.rasterize)
+                    #Only the points needed for the plot are passed to matplotlib (see thin_line)
+                    xp, yp = thin_line(temp.red_wl/1e4, tphot*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, phxmin, phxmax, logx=True)
+                    ax1.plot(xp, yp, color='firebrick', alpha=0.1, lw=0.6, rasterized=args.rasterize)
+                    xp, yp = thin_line(temp.red_wl/1e4, temp.dusty_phot_young*10**tsamp[5]*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, phxmin, phxmax, logx=True)
+                    ax1.plot(xp, yp, color='blue', alpha=0.1, lw=0.6, rasterized=args.rasterize)
+                    xp, yp = thin_line(temp.red_wl/1e4, temp.dusty_phot_old*10**tsamp[5]*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, phxmin, phxmax, logx=True)
+                    ax1.plot(xp, yp, color='red' , alpha=0.1, lw=0.6, rasterized=args.rasterize)
                 
                 #Datapoints on photometry
                 ax1.errorbar(temp.pivot_wl/1e4, temp.flux_obs*temp.pivot_wl*temp.flux_to_lum/temp.lsun, yerr=temp.eflux_obs*temp.pivot_wl*temp.flux_to_lum/temp.lsun, fmt='none', capsize=3, zorder=30, ecolor='black')
@@ -1505,12 +1564,12 @@ if __name__ == "__main__":
                 phxmin = 0.8*np.min(temp.pivot_wl/1e4)
                 phxmax = 1.2*np.nanmax(temp.pivot_wl/1e4)
     
-                npoints = len(temp.dusty_phot_young[(temp.red_wl/1e4 > phxmin) & (temp.red_wl/1e4 < phxmax)])
-                if npoints > 5000:
-                    stride = int(npoints/5000)
+                #Time range of the SFH panel (lookback time), used also to thin the SFH lines
+                if args.timerange != None:
+                   timerange = np.array((args.timerange).split(','), dtype=float)
                 else:
-                    stride = 1    
-                                
+                   timerange = np.array([-np.inf,np.inf])
+                
                 sfh_array = np.zeros((14000,args.nsampwrite))
                 age_array = np.zeros(args.nsampwrite, dtype=int)
                 longest_age = 0                            
@@ -1519,9 +1578,13 @@ if __name__ == "__main__":
                     mstars = temp._get_mstars(tsamp)
                     tflux, tphot = temp.reconstruct_phot(tsamp, temp.ndims)
                     
-                    ax1.plot(temp.red_wl/1e4, tphot*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, color='firebrick', alpha=0.1, lw=0.6, rasterized=args.rasterize)
-                    ax1.plot(temp.red_wl/1e4, temp.dusty_phot_young*10**tsamp[mstarind]*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, color='blue', alpha=0.1, lw=0.6, rasterized=args.rasterize)
-                    ax1.plot(temp.red_wl/1e4, temp.dusty_phot_old*10**tsamp[mstarind]*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, color='red' , alpha=0.1, lw=0.6, rasterized=args.rasterize)
+                    #Only the points needed for the plot are passed to matplotlib (see thin_line)
+                    xp, yp = thin_line(temp.red_wl/1e4, tphot*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, phxmin, phxmax, logx=True)
+                    ax1.plot(xp, yp, color='firebrick', alpha=0.1, lw=0.6, rasterized=args.rasterize)
+                    xp, yp = thin_line(temp.red_wl/1e4, temp.dusty_phot_young*10**tsamp[mstarind]*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, phxmin, phxmax, logx=True)
+                    ax1.plot(xp, yp, color='blue', alpha=0.1, lw=0.6, rasterized=args.rasterize)
+                    xp, yp = thin_line(temp.red_wl/1e4, temp.dusty_phot_old*10**tsamp[mstarind]*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, phxmin, phxmax, logx=True)
+                    ax1.plot(xp, yp, color='red' , alpha=0.1, lw=0.6, rasterized=args.rasterize)
                     
                     #Make this array in Myr
                     #if temp.timeunit =='Myr':
@@ -1537,19 +1600,22 @@ if __name__ == "__main__":
                        tmp_sfh = sfh_func(np.copy(temp.sfh_array), tsamp[1],tsamp[0])*10**(tsamp[mstarind])/mstars
                        age_array[ind] = len(tmp_sfh)
                        sfh_array[:age_array[ind],ind] = tmp_sfh
-                       ax4.plot(np.arange(age_array[ind]), tmp_sfh,color='black', alpha=0.1, lw=0.6, rasterized=args.rasterize)
+                       xp, yp = thin_line(np.arange(age_array[ind]), tmp_sfh, timerange[0], timerange[1])
+                       ax4.plot(xp, yp, color='black', alpha=0.1, lw=0.6, rasterized=args.rasterize)
                     else:
                        tmp_sfh, tmp_age = temp.reconstruct_sfh(tsamp, temp.ndims)
                        age_array[ind] = int(tmp_age)
                        sfh_array[:len(tmp_sfh),ind] = tmp_sfh[:len(tmp_sfh)]*10**(tsamp[mstarind])/mstars
-                       try:
-                         ax4.plot(np.arange(age_array[ind])[::-1], sfh_array[:len(tmp_sfh),ind],color='black', alpha=0.1, lw=0.6, rasterized=args.rasterize)
-                       except:
-                         ax4.plot(np.arange(len(tmp_sfh))[::-1], sfh_array[:len(tmp_sfh),ind],color='black', alpha=0.1, lw=0.6, rasterized=args.rasterize)
+                       if len(tmp_sfh) == age_array[ind]:
+                         xp, yp = thin_line(np.arange(age_array[ind])[::-1], sfh_array[:len(tmp_sfh),ind], timerange[0], timerange[1])
+                       else:
+                         xp, yp = thin_line(np.arange(len(tmp_sfh))[::-1], sfh_array[:len(tmp_sfh),ind], timerange[0], timerange[1])
+                       ax4.plot(xp, yp, color='black', alpha=0.1, lw=0.6, rasterized=args.rasterize)
                     
                     longest_age = np.max([longest_age, age_array[ind]])
                     
-                ax4.plot(np.arange(longest_age)[::-1], np.mean(sfh_array, axis=1)[:longest_age],color='red', alpha=1, lw=1.2, rasterized=args.rasterize)
+                xp, yp = thin_line(np.arange(longest_age)[::-1], np.mean(sfh_array, axis=1)[:longest_age], timerange[0], timerange[1])
+                ax4.plot(xp, yp, color='red', alpha=1, lw=1.2, rasterized=args.rasterize)
                 
                 if args.writesfh:
                    fwritesfh(sfh_array, age_array, obj, args.nsampwrite)
@@ -1566,8 +1632,7 @@ if __name__ == "__main__":
                    phyrange = np.array([1e6,2e11])
     
                 if args.timerange != None:
-                   timerange = np.array((args.timerange).split(','), dtype=float)[::-1]
-                   ax4.set_xlim(timerange)
+                   ax4.set_xlim(timerange[::-1])
                 
                 ax4.invert_xaxis()
                 
