@@ -149,14 +149,8 @@ def fwriteresults(plotdir, fit_file, temp, parameters, percs, perclsfr, Ndet, Nb
 
 
 def thin_line(x, y, xmin, xmax, logx=False, nbin=500):
-    #Reduce the number of points of a line before plotting it, to keep vector (pdf) plots small.
-    #1) Points outside xmin-xmax are dropped. One extra point is kept on each side, so the line reaches the axis edge.
-    #2) The x range is split in nbin bins of equal width on the plot (in log(x) if logx is True).
-    #   In bins with more than 2 points only the lowest and the highest point are kept.
-    #   A bin is about as wide as the plotted line, so the line looks the same and
-    #   narrow features (emission lines, bursts) are not lost.
+    #Keep only the points inside xmin-xmax and, in each of nbin bins, the lowest and highest point
     
-    #Work with x in increasing order, flip back at the end if needed
     flip = x[0] > x[-1]
     if flip:
        x = x[::-1]
@@ -178,11 +172,9 @@ def thin_line(x, y, xmin, xmax, logx=False, nbin=500):
        else:
           xplot = x
        
-       #Index of the first point of each bin
        edges = np.linspace(xplot[0], xplot[-1], nbin+1)
        ibin  = np.r_[0, np.searchsorted(xplot, edges[1:-1]), len(x)]
        
-       #Always keep the first and last point
        keep = [0, len(x)-1]
        for ii in range(nbin):
            i0, i1 = ibin[ii], ibin[ii+1]
@@ -192,7 +184,6 @@ def thin_line(x, y, xmin, xmax, logx=False, nbin=500):
               keep.append(i0+np.argmin(y[i0:i1]))
               keep.append(i0+np.argmax(y[i0:i1]))
        
-       #Sort the points and remove duplicates
        keep = np.unique(keep)
        x = x[keep]
        y = y[keep]
@@ -982,7 +973,6 @@ if __name__ == "__main__":
                 else:
                    phxrange = np.array([phxmin,phxmax])
 
-                #Time range of the SFH panel, used also to thin the SFH lines
                 if args.timerange != None:
                    timerange = np.array((args.timerange).split(','), dtype=float)
                 else:
@@ -994,7 +984,6 @@ if __name__ == "__main__":
                     tsamp = values[ii,:-1]
                     tflux, tphot = temp.reconstruct_phot(tsamp, temp.ndims)
 
-                    #Only the points needed for the plot are passed to matplotlib (see thin_line)
                     xp, yp = thin_line(temp.red_wl/1e4, tphot*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, phxrange[0], phxrange[1], logx=True)
                     ax1.plot(xp, yp, color='firebrick', alpha=0.1, lw=0.6, rasterized=args.rasterize)
                     xp, yp = thin_line(temp.red_wl/1e4, temp.dusty_phot_young*10**tsamp[mstarind]*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, phxrange[0], phxrange[1], logx=True)
@@ -1113,10 +1102,10 @@ if __name__ == "__main__":
                     this_obj_bands, this_obj_islim, spec_in=spec_file, cropspec=cropspec, \
                     filtdir=modeldir+'Filters/', modeldir=modeldir+'Dust_Emi_models/', \
                     res_in=res_file, polymax=polymax, cosmo=cosmo, sfh_pars=sfh_pars, sfh_type=sfh_type, \
-                    sfh_age_par=sfh_age_par, dl=dl, emimetal=args.emimetal,\
-                    useleitatt=args.useleitatt, models=models) as temp:
+                    sfh_age_par=sfh_age_par, dl=dl, emimetal=args.emimetal,emimetalinterp=args.emimetalinterp,emimodel=args.emimodel,dustemimodel=args.dustemimodel,\
+                    useleitatt=args.useleitatt, spfunit=spfunit, models=models) as temp:
                                 
-                a = SimpleAnalyzer(n_params=ndim, outputfiles_basename=out_fmt.format(obj))
+                a = SimpleAnalyzer(n_params=temp.ndims, outputfiles_basename=out_fmt.format(obj))
                 values = a.get_equal_weighted_posterior()
                 
                 stat = a.get_stats()
@@ -1167,11 +1156,12 @@ if __name__ == "__main__":
                 meds  = np.percentile(values, 50, axis=0)
                 percs = np.transpose(np.percentile(values, [16,50,84], axis=0))
                 
-                for i in range(ndim):
+                for i in range(temp.ndims):
                  print('      RESULTS Best fit for parameter {0}: {1:8.3f} + {2:7.3f} - {3:7.3f}'.format(parameters[i].ljust(10), meds[i], abs(percs[i,2]-meds[i]), abs(percs[i,0]-meds[i])))
                 
                 #Calculate SFR
                 nsamp = 500
+                mstarind = temp.sfh_npars+3
                 sfr_samp = np.zeros(nsamp)
                 rsamples = np.random.randint(values.shape[0], size=nsamp)
                 
@@ -1189,9 +1179,9 @@ if __name__ == "__main__":
                 perclsfr = np.percentile(sfr_samp, [16,50,84])
                 print('      RESULTS Best fit for parameter {0}: {1:8.3f} + {2:7.3f} - {3:7.3f} (DERIVED)'.format('lSFR'.ljust(10), medlsfr, abs(perclsfr[2]-medlsfr), abs(perclsfr[0]-medlsfr)))
     
-                zupd = (1.+this_obj_z)*(1.+meds[4]*1e13/temp.clight)-1
+                zupd = (1.+this_obj_z)*(1.+meds[temp.sfh_npars+5]*1e13/temp.clight)-1
     
-                mflux, mphot = temp.reconstruct_phot(meds, ndim)
+                mflux, mphot = temp.reconstruct_phot(meds, temp.ndims)
                 
                 #Compute photometric chisquare
                 oflux_lam = this_obj_flux* temp.clight/temp.pivot_wl**2
@@ -1203,10 +1193,12 @@ if __name__ == "__main__":
                 print('      RESULTS Reduced Phot Chi square: {0:7.3f}'.format(photo_chisq))
                             
                 fig.text(0.08, 0.94-0.005*temp.n_spec, '$\\mathrm{{ID}} = {0}~~~~~ z = {1:.5f} ~~~~~ \\log(M_*) = {2:.2f} ~~~~~ \\log(SFR) = {3:.3f} $' \
-                         .format(obj, this_obj_z, meds[5], medlsfr), transform=fig.transFigure)
+                         .format(obj, this_obj_z, meds[mstarind], medlsfr), transform=fig.transFigure)
                 
                 
-                spfscale = 1E18 #go from 1e-20 to 1e-18
+                spfscale = 1./temp.spfunit 
+                if args.spfplot != None:
+                   spfscale = 1./float(args.spfplot) 
                 
                 if temp.n_spec > 0 :
                    
@@ -1220,7 +1212,7 @@ if __name__ == "__main__":
                    for spid in range(temp.n_spec):
                    
                        #Reconstruct spectral fit on original grid
-                       totspec, contspec, emispec = temp.reconstruct_spec(meds, ndim, spid, retall=True)
+                       totspec, contspec, emispec = temp.reconstruct_spec(meds, temp.ndims, spid, retall=True)
                        
                        #Plot spectral points
                        pl.sca(axsp[spid])
@@ -1233,7 +1225,7 @@ if __name__ == "__main__":
                        
                        axsp[spid].plot(10**temp.log_wl[spid], totspec*temp.spec_norm[spid]*spfscale, '-', alpha=1.0, color='firebrick', lw=1.0, zorder=1.1)
                        if spyrange[2*spid] == -1 and spyrange[2*spid+1] == -1:
-                          axsp[spid].axis([(10**temp.log_wl[spid]).min(),(10**temp.log_wl[spid]).max(),clean_spec.min()-0.1*clean_spec.ptp(),clean_spec.max()+zoom*clean_spec.ptp()])               
+                          axsp[spid].axis([(10**temp.log_wl[spid]).min(),(10**temp.log_wl[spid]).max(),clean_spec.min()-0.1*np.ptp(clean_spec),clean_spec.max()+zoom*np.ptp(clean_spec)])               
                        else:
                           axsp[spid].axis([(10**temp.log_wl[spid]).min(),(10**temp.log_wl[spid]).max(),spyrange[2*spid], spyrange[2*spid+1]])               
                                           
@@ -1277,14 +1269,13 @@ if __name__ == "__main__":
     
                 for ii in rsamples:
                     tsamp = values[ii,:-1]
-                    tflux, tphot = temp.reconstruct_phot(tsamp, ndim)
+                    tflux, tphot = temp.reconstruct_phot(tsamp, temp.ndims)
                     
-                    #Only the points needed for the plot are passed to matplotlib (see thin_line)
                     xp, yp = thin_line(temp.red_wl/1e4, tphot*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, phxmin, phxmax, logx=True)
                     ax1.plot(xp, yp, color='firebrick', alpha=0.1, lw=0.6, rasterized=args.rasterize)
-                    xp, yp = thin_line(temp.red_wl/1e4, temp.dusty_phot_young*10**tsamp[5]*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, phxmin, phxmax, logx=True)
+                    xp, yp = thin_line(temp.red_wl/1e4, temp.dusty_phot_young*10**tsamp[mstarind]*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, phxmin, phxmax, logx=True)
                     ax1.plot(xp, yp, color='blue', alpha=0.1, lw=0.6, rasterized=args.rasterize)
-                    xp, yp = thin_line(temp.red_wl/1e4, temp.dusty_phot_old*10**tsamp[5]*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, phxmin, phxmax, logx=True)
+                    xp, yp = thin_line(temp.red_wl/1e4, temp.dusty_phot_old*10**tsamp[mstarind]*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, phxmin, phxmax, logx=True)
                     ax1.plot(xp, yp, color='red' , alpha=0.1, lw=0.6, rasterized=args.rasterize)
                 
                 #Datapoints on photometry
@@ -1564,7 +1555,6 @@ if __name__ == "__main__":
                 phxmin = 0.8*np.min(temp.pivot_wl/1e4)
                 phxmax = 1.2*np.nanmax(temp.pivot_wl/1e4)
     
-                #Time range of the SFH panel (lookback time), used also to thin the SFH lines
                 if args.timerange != None:
                    timerange = np.array((args.timerange).split(','), dtype=float)
                 else:
@@ -1578,7 +1568,6 @@ if __name__ == "__main__":
                     mstars = temp._get_mstars(tsamp)
                     tflux, tphot = temp.reconstruct_phot(tsamp, temp.ndims)
                     
-                    #Only the points needed for the plot are passed to matplotlib (see thin_line)
                     xp, yp = thin_line(temp.red_wl/1e4, tphot*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, phxmin, phxmax, logx=True)
                     ax1.plot(xp, yp, color='firebrick', alpha=0.1, lw=0.6, rasterized=args.rasterize)
                     xp, yp = thin_line(temp.red_wl/1e4, temp.dusty_phot_young*10**tsamp[mstarind]*temp.fscale*temp.red_wl*temp.flux_to_lum/temp.lsun, phxmin, phxmax, logx=True)
