@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
 
+#Use one BLAS/OpenMP thread per process unless the user has set otherwise.
+#This must come before numpy is imported, or it has no effect.
+#Several threads per process slow down runs with many MPI ranks or parallel jobs.
+import os
+for _v in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS',
+           'VECLIB_MAXIMUM_THREADS', 'NUMEXPR_NUM_THREADS'):
+    os.environ.setdefault(_v, '1')
+
 import numpy as np
 import astropy.io.fits as fits
 import astropy.io.ascii as ascii
@@ -637,7 +645,7 @@ if __name__ == "__main__":
                 # Resample weighted samples.
                 combined = np.column_stack((samples, dresults.logl))
                 combined_equal = dyfunc.resample_equal(combined, weights)
-                np.savetxt(out_fmt.format(obj)+'post_equal_weights.dat', combined_equal)
+                np.savetxt(out_fmt.format(obj)+'post_equal_weights.dat', combined_equal, fmt='%.11e')
                 
                 # Write stats.dat for compatibility
                 with open(out_fmt.format(obj)+'stats.dat', 'w') as f:
@@ -664,7 +672,7 @@ if __name__ == "__main__":
                   # Convert the equal weights posterior to the MultiNest format: params, then logL
                   # PolyChord columns are: weight, -2*logL, params
                   pcdata = np.loadtxt(fitsdir+pc_root+'_equal_weights.txt', ndmin=2)
-                  np.savetxt(out_fmt.format(obj)+'post_equal_weights.dat', np.column_stack((pcdata[:,2:2+temp.ndims], -0.5*pcdata[:,1])))
+                  np.savetxt(out_fmt.format(obj)+'post_equal_weights.dat', np.column_stack((pcdata[:,2:2+temp.ndims], -0.5*pcdata[:,1])), fmt='%.11e')
                   
                   # Write stats.dat for compatibility
                   with open(out_fmt.format(obj)+'stats.dat', 'w') as f:
