@@ -203,6 +203,8 @@ if __name__ == "__main__":
     grpfit.add_argument('--nlive',     default= None,  type=int,   help='Number of live points for the solver, default=500 (250 for PolyChord)')
     grpfit.add_argument('--nrepeats',  default= None,  type=int,   help='Number of slice sampling repeats in the PolyChord solver. Higher is more \
                                                                          accurate (mainly for the evidence) and slower, default=2*Ndims')
+    grpfit.add_argument('--pcboost',   default= 3.0,   type=float, help='Posterior boost in the PolyChord solver: number of extra posterior samples taken from the \
+                                                                         slice-sampling chains, per dead point. 0 gives the fewest samples, the maximum is nrepeats. default=3')
     grpfit.add_argument('--sampeff',   default= 0.7,   type=float, help='Sampling efficiency in the Multinest solver. Lower is more \
                                                                          precise and computationally expensive, default=0.7')
     grpfit.add_argument('--sfhpar1range',    default= None,  help='SFH parameter 1 range. Default = Full range in the model grid')
@@ -660,7 +662,8 @@ if __name__ == "__main__":
                 settings.nlive       = args.nlive
                 #PolyChord default is 5*ndims, needed only for very accurate evidences
                 settings.num_repeats = args.nrepeats if args.nrepeats is not None else 2*temp.ndims
-                settings.boost_posterior = settings.num_repeats #keep the slice-chain points as extra posterior samples, at no extra cost
+                #Extra posterior samples taken from the slice-sampling chains, at no extra cost. Larger values give longer posterior files
+                settings.boost_posterior = min(args.pcboost, settings.num_repeats)
                 settings.do_clustering = False
                 settings.cluster_posteriors = False
                 settings.read_resume = False
