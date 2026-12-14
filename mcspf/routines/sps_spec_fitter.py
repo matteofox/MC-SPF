@@ -3,7 +3,7 @@
 import numpy as np
 import os, warnings
 import string, gc, time
-from scipy.special import erf
+from scipy.special import erf, log_ndtr
 from astropy.modeling import models,fitting
 import astropy.io.fits as fits
 from scipy.interpolate import RectBivariateSpline as rect
@@ -610,13 +610,12 @@ class sps_spec_fitter:
           iphot2 = self.iphot2
 
           if np.sum(self.lim_obs):
-             terf = 0.5*(1.+erf((self.eflux_obs-model_phot)/np.sqrt(2.)/self.eflux_obs))[self.lim_obs == 1]
-             if np.any(terf == 0):
-                 return -np.inf
-             else:
-                 phot_lhood = np.nansum(-0.5*((iphot2*(self.flux_obs-model_phot)**2)[self.lim_obs == 0] - \
-                         np.log(iphot2[self.lim_obs == 0]) + np.log(2.*np.pi))) + \
-                         np.nansum(np.log(terf))
+             #Log of the Gaussian cumulative probability for the upper limits, same as log(0.5*(1+erf(x/sqrt(2)))).
+             #log_ndtr stays accurate far in the tail, where the erf form rounds to log(0) = -inf (beyond about 8 sigma)
+             lnlim = log_ndtr((self.eflux_obs-model_phot)/self.eflux_obs)[self.lim_obs == 1]
+             phot_lhood = np.nansum(-0.5*((iphot2*(self.flux_obs-model_phot)**2)[self.lim_obs == 0] - \
+                     np.log(iphot2[self.lim_obs == 0]) + np.log(2.*np.pi))) + \
+                     np.nansum(lnlim)
           else:
              phot_lhood = -0.5*np.nansum(((iphot2*(self.flux_obs-model_phot)**2) - np.log(iphot2) + np.log(2.*np.pi)))
 
