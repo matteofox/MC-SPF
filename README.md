@@ -6,10 +6,11 @@ MC-SPF is a Python-based tool for fitting Spectral Energy Distributions (SEDs) o
 
 -   **Multi-Modal Fitting**: Fit photometry and spectroscopy.
 -   **Robust Solvers**: Supports multiple nested sampling backends:
-    -   `multinest` (via `pymultinest`) - Default, robust for multimodal posteriors. Supports parallel processing via mpirun
-    -   `dynesty` (DEFAULT) - Pure Python dynamic nested sampling, supports parallel processing.
-    -   `ultranest` - For high-dimensional problems (experimental support).
--   **Parallel Processing**: Accelerate `dynesty` fits using multiple CPU cores with the `--ncores` flag. For `multinest`, use `mpirun -np X mc-spf ...`.
+    -   `dynesty` (default) - Pure Python, installed with MC-SPF. Use it if you do not want extra library dependencies.
+    -   `polychord` (via `pypolychord`) - Suggested for complex posteriors.
+    -   `multinest` (via `pymultinest`) - Kept for legacy purposes.
+    -   `ultranest` - Experimental support.
+-   **Parallel Processing**: Accelerate `dynesty` fits using multiple CPU cores with the `--ncores` flag. For `polychord` and `multinest`, use `mpirun -np X mc-spf ...`.
 -   **Visualization**: Includes plotting tools (`PLOT`) to visualize SEDs, Star Formation Histories (SFHs), and corner plots of posterior distributions.
 -   **Modular Design**: Easily extensible for new models and filters.
 
@@ -72,7 +73,7 @@ mc-spf <CATALOG> <FILTERS> <MODE> [OPTIONS]
 
 ## Examples
 
-### 1. Simple Fit with Multinest
+### 1. Simple Fit
 
 Fit object 1741 from the test catalog using the default `dynesty` solver:
 
