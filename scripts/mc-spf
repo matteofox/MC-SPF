@@ -520,7 +520,8 @@ if __name__ == "__main__":
           catind = np.where(catalogue['id']==obj)[0][0]
         except:
           print("      WARNING: Object {} is missing from the input catalogue. Skipping...".format(obj))
-        
+          continue
+
         this_obj_z = catalogue['z_best'][catind]
         
         print("{0}) Fitting obj {1} with z {2:5.4f} ".format(str(ind+1).rjust(4), obj, this_obj_z))
