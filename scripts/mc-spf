@@ -511,7 +511,7 @@ if __name__ == "__main__":
     models = sps_model_library(model_file, modeldir=modeldir+'Dust_Emi_models/', filtdir=modeldir+'Filters/', \
                sfh_pars=sfh_pars, sfh_type=sfh_type, sfh_age_par=sfh_age_par, emimodel=args.emimodel, \
                emimetal=args.emimetal, emimetalinterp=args.emimetalinterp, dustemimodel=args.dustemimodel, \
-               useleitatt=args.useleitatt, photres=args.photres)
+               useleitatt=args.useleitatt, photres=args.photres, read_sfh=args.mode not in ['FIT','FITSPEC','FITPHOT'])
     
     for ind in range(nobj):
         

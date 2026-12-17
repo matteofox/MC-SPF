@@ -347,6 +347,12 @@ class sps_spec_fitter:
         use_wl = (self.wl_hr > 900) & (self.wl_hr < 20000)
         model_spec_wl = self.wl_hr[use_wl] * (1+self.redshift)
         log_model_wl = np.arange(np.log10(model_spec_wl[0]),np.log10(model_spec_wl[-1])+dlam_log/2., dlam_log)
+        
+        #keep only the model pixels within 2000 pixels of the observed range, to save memory.
+        #A smaller margin changes the edges of the convolved models (FFT ringing)
+        imin = max(np.searchsorted(log_model_wl, log_wl[0]) - 2000, 0)
+        imax = min(np.searchsorted(log_model_wl, log_wl[-1]) + 2000, len(log_model_wl))
+        log_model_wl = log_model_wl[imin:imax]
         log_model_wl_edges = np.r_[log_model_wl-dlam_log/2., log_model_wl[-1:]+dlam_log/2.]
         n_model_wl = len(log_model_wl)
         npad = 2**int(np.ceil(np.log2(n_model_wl)))
@@ -372,16 +378,16 @@ class sps_spec_fitter:
                 
         #set up storage for log models
         if self.sfh_npars==1:
-         log_spec_grid = np.zeros((self.par_len[0], n_model_wl), dtype=float)
-         log_fysp_grid = np.zeros((self.par_len[0], n_model_wl), dtype=float)
+         log_spec_grid = np.zeros((self.par_len[0], n_model_wl), dtype=np.float32)
+         log_fysp_grid = np.zeros((self.par_len[0], n_model_wl), dtype=np.float32)
          tmprange = [np.arange(self.par_len[0])]
         elif self.sfh_npars==2:
-         log_spec_grid = np.zeros((self.par_len[0], self.par_len[1], n_model_wl), dtype=float)
-         log_fysp_grid = np.zeros((self.par_len[0], self.par_len[1], n_model_wl), dtype=float)
+         log_spec_grid = np.zeros((self.par_len[0], self.par_len[1], n_model_wl), dtype=np.float32)
+         log_fysp_grid = np.zeros((self.par_len[0], self.par_len[1], n_model_wl), dtype=np.float32)
          tmprange = [np.arange(self.par_len[0]), np.arange(self.par_len[1])]
         elif self.sfh_npars==3:
-         log_spec_grid = np.zeros((self.par_len[0], self.par_len[1], self.par_len[2], n_model_wl), dtype=float)
-         log_fysp_grid = np.zeros((self.par_len[0], self.par_len[1], self.par_len[2], n_model_wl), dtype=float)
+         log_spec_grid = np.zeros((self.par_len[0], self.par_len[1], self.par_len[2], n_model_wl), dtype=np.float32)
+         log_fysp_grid = np.zeros((self.par_len[0], self.par_len[1], self.par_len[2], n_model_wl), dtype=np.float32)
          tmprange = [np.arange(self.par_len[0]), np.arange(self.par_len[1]), np.arange(self.par_len[2])]
         
         for it in itertools.product(*tmprange):

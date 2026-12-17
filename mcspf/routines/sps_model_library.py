@@ -15,7 +15,7 @@ warnings.filterwarnings("ignore")
 class sps_model_library:
 
     def __init__(self, phot_mod_file, modeldir='./', filtdir='./', sfh_pars=['TAU','AGE'], sfh_type='exp', sfh_age_par = -1, \
-            emimodel='2018', emimetal=0.02, emimetalinterp=False, dustemimodel='DH02', useleitatt=False, photres=5000):
+            emimodel='2018', emimetal=0.02, emimetalinterp=False, dustemimodel='DH02', useleitatt=False, photres=5000, read_sfh=True):
         
         """ Class that reads the models that do not depend on the object to be fitted: the stellar population 
             grid, the emission lines, the dust emission templates and the filter database.
@@ -27,7 +27,9 @@ class sps_model_library:
             - mod_grid_hr, fym_grid_hr on wl_hr: the native resolution of the models, used to build the
               models of the spectra
             - mod_grid, fym_grid on wl: the grid used for photometry, where the models are averaged in bins
-              of lambda/dlambda = photres (if photres > 0) to make the photometric models faster """
+              of lambda/dlambda = photres (if photres > 0) to make the photometric models faster
+            The grids are stored in single precision to save memory. The SFH grid is read only if read_sfh=True
+            (it is used only by the plots). """
         
         self.modeldir = modeldir
         self.filtdir = filtdir
@@ -73,17 +75,17 @@ class sps_model_library:
         
         #Generate output grid and define interpolation routine to be used
         if self.sfh_npars==1:
-         self.mod_grid = np.zeros((self.par_len[0], self.n_wl), dtype=float)
+         self.mod_grid = np.zeros((self.par_len[0], self.n_wl), dtype=np.float32)
          self.age_grid = np.zeros((self.par_len[0], 2),         dtype=float)
          self.phy_grid = np.zeros((self.par_len[0], 2),         dtype=float) #extra parameters grid
          self.interp = _interp.interp
         elif self.sfh_npars==2:
-         self.mod_grid = np.zeros((self.par_len[0], self.par_len[1], self.n_wl), dtype=float)
+         self.mod_grid = np.zeros((self.par_len[0], self.par_len[1], self.n_wl), dtype=np.float32)
          self.age_grid = np.zeros((self.par_len[0], self.par_len[1], 2),         dtype=float)
          self.phy_grid = np.zeros((self.par_len[0], self.par_len[1], 2),         dtype=float)
          self.interp = _interp.bi_interp
         elif self.sfh_npars==3:
-         self.mod_grid = np.zeros((self.par_len[0], self.par_len[1], self.par_len[2], self.n_wl), dtype=float)
+         self.mod_grid = np.zeros((self.par_len[0], self.par_len[1], self.par_len[2], self.n_wl), dtype=np.float32)
          self.age_grid = np.zeros((self.par_len[0], self.par_len[1], self.par_len[2], 2),         dtype=float)
          self.phy_grid = np.zeros((self.par_len[0], self.par_len[1], self.par_len[2], 2),         dtype=float)
          self.interp = _interp.tri_interp
@@ -130,15 +132,15 @@ class sps_model_library:
         self.age_max = int(np.nanmax(self.age_grid))
         self.sfh_array = np.ones((self.age_max), dtype=float)
         if self.sfh_npars==1:
-         self.sfh_grid = np.zeros((self.par_len[0], self.age_max), dtype=float)
+         self.sfh_grid = np.zeros((self.par_len[0], self.age_max), dtype=np.float32)
         elif self.sfh_npars==2:
-         self.sfh_grid = np.zeros((self.par_len[0], self.par_len[1], self.age_max), dtype=float)
+         self.sfh_grid = np.zeros((self.par_len[0], self.par_len[1], self.age_max), dtype=np.float32)
         elif self.sfh_npars==3:
-         self.sfh_grid = np.zeros((self.par_len[0], self.par_len[1], self.par_len[2], self.age_max), dtype=float)
+         self.sfh_grid = np.zeros((self.par_len[0], self.par_len[1], self.par_len[2], self.age_max), dtype=np.float32)
          
         #TO HERE
         
-        if sfh_type=='custom':
+        if sfh_type=='custom' and read_sfh:
            
            sfh_mod_file = phot_mod_file.replace('.fits','_sfh.fits')
            print('      INFO: Reading custom SFH file: {}'.format(sfh_mod_file))
@@ -380,7 +382,7 @@ class sps_model_library:
         
         #Bin the model grid one model at a time (to limit the memory used). The young fraction is 
         #averaged weighting by the flux, i.e. binned young flux / binned total flux
-        self.mod_grid = np.zeros(self.mod_grid_hr.shape[:-1] + (self.n_wl,), dtype=float)
+        self.mod_grid = np.zeros(self.mod_grid_hr.shape[:-1] + (self.n_wl,), dtype=np.float32)
         self.fym_grid = np.zeros_like(self.mod_grid)
         
         for imod in np.ndindex(self.mod_grid_hr.shape[:-1]):
@@ -463,7 +465,7 @@ class sps_model_library:
         #analytic SFH functions. Index it generically so that it works for grids with
         #1, 2 or 3 SFH parameters: a hardcoded [0,0,:] returned a 2D array for
         #3-parameter grids. Copy it so callers cannot modify sfh_grid in place.
-        self.sfh_array = np.copy(self.sfh_grid[(0,)*self.sfh_npars])
+        self.sfh_array = np.array(self.sfh_grid[(0,)*self.sfh_npars], dtype=float)
           
           #mp.plot(np.arange(14000),tmparr)
           #mp.plot(sdata[:,1])
