@@ -179,20 +179,36 @@ class sps_spec_fitter:
         self.ndims = len(self.parnames)
         
         #Priors, one line per parameter: name type values. The types are:
-        #free min max, fixed value, gauss mean sigma (optional min max), ratio value (only Av_extra = value*Av)
-        self.prtype  = ['free']*self.ndims
-        self.prvals  = [[] for ii in range(self.ndims)]
+        #free min max, fixed value, gauss mean sigma (optional min max), tied other factor (name = factor*other)
+        self.prtype   = ['free']*self.ndims
+        self.prvals   = [[] for ii in range(self.ndims)]
+        self.tied_to  = np.zeros(self.ndims, dtype=int) - 1
+        self.tied_fac = np.zeros(self.ndims)
         if priors is not None:
            for line in priors:
-              if line[0] not in self.parnames or line[1] not in ['free', 'fixed', 'gauss', 'ratio']:
+              if line[0] not in self.parnames or line[1] not in ['free', 'fixed', 'gauss', 'tied']:
                  print('      WARNING: Prior {} not understood. Ignored'.format(' '.join(line)))
                  continue
-              if line[1] == 'ratio' and line[0] != 'Av_extra':
-                 print('      WARNING: Prior type ratio can only be used for Av_extra. Ignored')
+              if line[1] == 'tied' and (len(line) != 4 or line[2] not in self.parnames):
+                 print('      WARNING: Prior {} not understood. Ignored'.format(' '.join(line)))
                  continue
               ind = self.parnames.index(line[0])
               self.prtype[ind] = line[1]
-              self.prvals[ind] = np.array(line[2:], dtype=float)
+              if line[1] == 'tied':
+                 self.prvals[ind] = line[2:]
+                 self.tied_to[ind] = self.parnames.index(line[2])
+                 self.tied_fac[ind] = float(line[3])
+              else:
+                 self.prvals[ind] = np.array(line[2:], dtype=float)
+                 self.tied_to[ind] = -1
+        
+        #A parameter can be tied only to a free or fixed parameter
+        for ind in range(self.ndims):
+           if self.prtype[ind] == 'tied' and self.prtype[self.tied_to[ind]] == 'tied':
+              print('      WARNING: {} is tied to {}, which is also tied. {} will be free'.format(self.parnames[ind], self.parnames[self.tied_to[ind]], self.parnames[ind]))
+              self.prtype[ind] = 'free'
+              self.prvals[ind] = []
+              self.tied_to[ind] = -1
         
         sfhparranges = [sfhpar1range, sfhpar2range, sfhpar3range]
         self.bounds = []
@@ -212,11 +228,10 @@ class sps_spec_fitter:
                 np.array((self.emm_ions.min(), self.emm_ions.max())), np.array((fescrange[0], fescrange[1])), \
                 np.array((-2, 2)), np.array((-2, 2))]
         
-        #fixed holds the value of the parameters that are not fitted (nan for the free ones)
+        #fixed holds the value of the fixed parameters (nan for the others)
         self.fixed = np.zeros(self.ndims) + np.nan
         self.gauss_mean = np.zeros(self.ndims) + np.nan
         self.gauss_sig  = np.zeros(self.ndims) + np.nan
-        self.avext_ratio = None
         
         for ind in range(self.sfh_npars, self.ndims):
             if self.prtype[ind] == 'free' and len(self.prvals[ind]) == 2:
@@ -231,13 +246,17 @@ class sps_spec_fitter:
             if self.prtype[ind] == 'gauss':
                self.gauss_mean[ind] = self.prvals[ind][0]
                self.gauss_sig[ind]  = self.prvals[ind][1]
-            if self.prtype[ind] == 'ratio':
-               self.avext_ratio = self.prvals[ind][0]
-               self.bounds[ind] = self.avext_ratio*self.bounds[self.sfh_npars]
+        
+        #the range of a tied parameter is the range of the other parameter times the factor
+        for ind in range(self.ndims):
+            if self.prtype[ind] == 'tied':
+               tbounds = self.tied_fac[ind]*self.bounds[self.tied_to[ind]]
+               self.bounds[ind] = np.array((tbounds.min(), tbounds.max()))
         
         #Only the free parameters are seen by the solvers
         self.free = [ind for ind in range(self.ndims) if self.prtype[ind] in ['free', 'gauss']]
         self.nfree = len(self.free)
+        self.tied = [ind for ind in range(self.ndims) if self.prtype[ind] == 'tied']
         
         #needed by spec_init
         self.vel_lims    = self.bounds[self.sfh_npars+5]
@@ -516,8 +535,8 @@ class sps_spec_fitter:
         p = np.copy(self.fixed)
         for ii in range(self.nfree):
             p[self.free[ii]] = pfree[ii]
-        if self.avext_ratio is not None:
-            p[self.sfh_npars+1] = self.avext_ratio*p[self.sfh_npars]
+        for ind in self.tied:
+            p[ind] = self.tied_fac[ind]*p[self.tied_to[ind]]
         return p
 
     def full_samples(self, samples):
@@ -526,19 +545,6 @@ class sps_spec_fitter:
         for ii in range(len(samples)):
             out[ii] = self.full_pars(samples[ii])
         return out
-
-    def write_priors(self, filename):
-        #Write the priors used in the fit, in the format of the priors file
-        with open(filename, 'w') as f:
-            f.write('# name type values\n')
-            for ii in range(self.ndims):
-                if self.prtype[ii] == 'free':
-                   vals = self.bounds[ii]
-                elif self.prtype[ii] == 'gauss':
-                   vals = [self.gauss_mean[ii], self.gauss_sig[ii], self.bounds[ii][0], self.bounds[ii][1]]
-                else:
-                   vals = self.prvals[ii]
-                f.write('{} {} {}\n'.format(self.parnames[ii].ljust(12), self.prtype[ii].ljust(6), ' '.join(['{:g}'.format(v) for v in vals])))
 
     def _losvd_rfft(self, vel, sigma, spid):
         """Generate analytic fourier transform of the LOSVD following Cappellari et al. 2016 and pPXF,
