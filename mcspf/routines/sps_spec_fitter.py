@@ -36,7 +36,7 @@ class sps_spec_fitter:
 
     def __init__(self, redshift, phot_mod_file, flux_obs, eflux_obs, filter_list, lim_obs, \
             cropspec=[100,20000], spec_in=[None], res_in=[None], polymax=[20,20,20,20,20], \
-            fit_spec=True, fit_phot=True, priorAext=None,  Gpriors=None, modeldir='./', filtdir='./', dl=None, cosmo=None, \
+            fit_spec=True, fit_phot=True, priors=None, modeldir='./', filtdir='./', dl=None, cosmo=None, \
             sfh_pars=['TAU','AGE'], sfh_type='exp', sfh_age_par = -1, sfhpar1range = None, sfhpar2range=None, sfhpar3range=None, \
             emimodel='2018', emimetal=0.02, emimetalinterp=False, dustemimodel='DH02', avrange=[0.,4.],velrange=[-250.,250.], sigrange = [1,500.], fescrange=[0.,1.],\
             useleitatt=False, spfunit = 1E-20, models=None, photres=5000):
@@ -57,12 +57,10 @@ class sps_spec_fitter:
         
        #input information of the galaxy to be fitted
         self.redshift = redshift
-        self.Gpriors = Gpriors
         self.modeldir = modeldir
         self.filtdir = filtdir
         self.spec_in = spec_in
         self.res_in = res_in
-        self.priorAext = priorAext 
         self.cropspec = cropspec
         self.polymax = polymax
         self.emimetal = emimetal
@@ -175,9 +173,85 @@ class sps_spec_fitter:
         self.iphot2 = 1./(self.eflux_obs**2)
         self.lim_obs = lim_obs
         
-        #velocity and gas velocity dispersion limits are defined here as they are also needed by spec_init
-        self.vel_lims = np.array((velrange[0], velrange[1]))
-        self.emmsig_lims = np.array((1.,200.)) 
+        #Parameter names, in the same order as the columns of the output files
+        self.parnames = list(self.sfh_pars) + ['Av', 'Av_extra', 'Dale_alpha', 'lMstar', 'sigma', 'vel', \
+                        'sigma_gas', 'age_gas', 'ion_gas', 'fesc', 'lnf1', 'lnf2']
+        self.ndims = len(self.parnames)
+        
+        #Priors, one line per parameter: name type values. The types are:
+        #free min max, fixed value, gauss mean sigma (optional min max), ratio value (only Av_extra = value*Av)
+        self.prtype  = ['free']*self.ndims
+        self.prvals  = [[] for ii in range(self.ndims)]
+        if priors is not None:
+           for line in priors:
+              if line[0] not in self.parnames or line[1] not in ['free', 'fixed', 'gauss', 'ratio']:
+                 print('      WARNING: Prior {} not understood. Ignored'.format(' '.join(line)))
+                 continue
+              if line[1] == 'ratio' and line[0] != 'Av_extra':
+                 print('      WARNING: Prior type ratio can only be used for Av_extra. Ignored')
+                 continue
+              ind = self.parnames.index(line[0])
+              self.prtype[ind] = line[1]
+              self.prvals[ind] = np.array(line[2:], dtype=float)
+        
+        sfhparranges = [sfhpar1range, sfhpar2range, sfhpar3range]
+        self.bounds = []
+        
+        for pp in range(self.sfh_npars):
+            if self.prtype[pp] == 'free' and len(self.prvals[pp]) == 2:
+               sfhparranges[pp] = self.prvals[pp]
+            if self.prtype[pp] == 'gauss' and len(self.prvals[pp]) == 4:
+               sfhparranges[pp] = self.prvals[pp][2:]
+            this_sfhpar_lims = self.sanitize_sfhpar_lims(sfhparranges[pp],pp)
+            self.bounds.append(this_sfhpar_lims)
+        
+        self.bounds += [np.array((avrange[0], avrange[1])), np.array((0., 5.)), \
+                np.array((self.dh_alpha[0], self.dh_alpha[-1])), np.array((3,12)), \
+                np.array((sigrange[0], sigrange[1])), np.array((velrange[0], velrange[1])), \
+                np.array((1.,200.)), np.array((self.emm_ages.min(), 10)), \
+                np.array((self.emm_ions.min(), self.emm_ions.max())), np.array((fescrange[0], fescrange[1])), \
+                np.array((-2, 2)), np.array((-2, 2))]
+        
+        #fixed holds the value of the parameters that are not fitted (nan for the free ones)
+        self.fixed = np.zeros(self.ndims) + np.nan
+        self.gauss_mean = np.zeros(self.ndims) + np.nan
+        self.gauss_sig  = np.zeros(self.ndims) + np.nan
+        self.avext_ratio = None
+        
+        for ind in range(self.sfh_npars, self.ndims):
+            if self.prtype[ind] == 'free' and len(self.prvals[ind]) == 2:
+               self.bounds[ind] = self.prvals[ind]
+            if self.prtype[ind] == 'gauss' and len(self.prvals[ind]) == 4:
+               self.bounds[ind] = self.prvals[ind][2:]
+        
+        for ind in range(self.ndims):
+            if self.prtype[ind] == 'fixed':
+               self.fixed[ind] = self.prvals[ind][0]
+               self.bounds[ind] = np.array((self.fixed[ind], self.fixed[ind]))
+            if self.prtype[ind] == 'gauss':
+               self.gauss_mean[ind] = self.prvals[ind][0]
+               self.gauss_sig[ind]  = self.prvals[ind][1]
+            if self.prtype[ind] == 'ratio':
+               self.avext_ratio = self.prvals[ind][0]
+               self.bounds[ind] = self.avext_ratio*self.bounds[self.sfh_npars]
+        
+        #Only the free parameters are seen by the solvers
+        self.free = [ind for ind in range(self.ndims) if self.prtype[ind] in ['free', 'gauss']]
+        self.nfree = len(self.free)
+        
+        #needed by spec_init
+        self.vel_lims    = self.bounds[self.sfh_npars+5]
+        self.emmsig_lims = self.bounds[self.sfh_npars+6]
+        
+        if (sigrange[0] != 1) or (sigrange[1] != 500):
+            print('      INFO: Custom stellar sigma range is: {} - {}'.format(sigrange[0], sigrange[1]))
+
+        if (velrange[0] != -250) or (velrange[1] != 250):
+            print('      INFO: Custom stellar velocity range is: {} - {}'.format(velrange[0], velrange[1]))
+        
+        for ind in range(self.ndims):
+            if self.prtype[ind] != 'free':
+               print('      INFO: Prior for {}: {} {}'.format(self.parnames[ind], self.prtype[ind], ' '.join([str(v) for v in self.prvals[ind]])))
         
         #if an input spectrum is provided, do additional processes
         if spec_in[0] is not None:
@@ -220,36 +294,6 @@ class sps_spec_fitter:
         else:
           self.n_spec = 0
         
-        sfhparranges = [sfhpar1range, sfhpar2range, sfhpar3range]
-        self.bounds = []
-        
-        for pp in range(self.sfh_npars):
-            this_sfhpar_lims = self.sanitize_sfhpar_lims(sfhparranges[pp],pp)
-            self.bounds.append(this_sfhpar_lims)
-                            
-        self.av_lims  = np.array((avrange[0], avrange[1]))
-        self.ext_lims = np.array((0., 5.))
-        self.alpha_lims = np.array((self.dh_alpha[0], self.dh_alpha[-1]))
-        self.mass_lims = np.array((3,12))
-        self.sig_lims = np.array((sigrange[0], sigrange[1]))
-        self.emmage_lims = np.array((self.emm_ages.min(), 10))
-        self.emmion_lims = np.array((self.emm_ions.min(), self.emm_ions.max()))
-        self.fesc_lims = np.array((fescrange[0], fescrange[1]))
-        self.lnf_lims = np.array((-2, 2))
-        
-        if (sigrange[0] != 1) or (sigrange[1] != 500):
-            print('      INFO: Custom stellar sigma range is: {} - {}'.format(sigrange[0], sigrange[1]))
-
-        if (velrange[0] != -250) or (velrange[1] != 250):
-            print('      INFO: Custom stellar velocity range is: {} - {}'.format(velrange[0], velrange[1]))
-
-        
-        self.bounds += [self.av_lims, \
-                self.ext_lims, self.alpha_lims,  self.mass_lims, \
-                self.sig_lims, self.vel_lims, self.emmsig_lims, self.emmage_lims,\
-                self.emmion_lims, self.fesc_lims, self.lnf_lims, self.lnf_lims]
-        
-        self.ndims = len(self.bounds)   
         
     def sanitize_sfhpar_lims(self, sfhparrange, ind):
     
@@ -447,27 +491,54 @@ class sps_spec_fitter:
         self.diff_pix.append(diff_pix)
         self.vsys_pix.append(vsys_pix)
     
+    #The solvers see only the free parameters: cube has nfree elements
     def _scale_cube_dy(self, cube):
 
         sc_cube = np.copy(cube)
-        for ii in range(self.ndims):
-            sc_cube[ii] = sc_cube[ii]*np.ptp(self.bounds[ii]) + np.min(self.bounds[ii])
+        for ii in range(self.nfree):
+            sc_cube[ii] = sc_cube[ii]*np.ptp(self.bounds[self.free[ii]]) + np.min(self.bounds[self.free[ii]])
         return sc_cube
 
 
     #This should be used with MultiNest 
     def _scale_cube_mn(self, cube, ndims, nparams):
         for ii in range(ndims):
-            cube[ii] = cube[ii]*np.ptp(self.bounds[ii]) + np.min(self.bounds[ii])
+            cube[ii] = cube[ii]*np.ptp(self.bounds[self.free[ii]]) + np.min(self.bounds[self.free[ii]])
 
         return
 
     #This should be used with UltraNest
     def _scale_cube_un(self, cube):
-        sc_cube = np.copy(cube)
-        for ii in range(self.ndims):
-            sc_cube[ii] = sc_cube[ii]*np.ptp(self.bounds[ii]) + np.min(self.bounds[ii])
-        return sc_cube
+        return self._scale_cube_dy(cube)
+
+    def full_pars(self, pfree):
+        #From the free parameters of the solvers to all the parameters, in the order of parnames
+        p = np.copy(self.fixed)
+        for ii in range(self.nfree):
+            p[self.free[ii]] = pfree[ii]
+        if self.avext_ratio is not None:
+            p[self.sfh_npars+1] = self.avext_ratio*p[self.sfh_npars]
+        return p
+
+    def full_samples(self, samples):
+        #Same as full_pars for an array of samples (one sample per row)
+        out = np.zeros((len(samples), self.ndims))
+        for ii in range(len(samples)):
+            out[ii] = self.full_pars(samples[ii])
+        return out
+
+    def write_priors(self, filename):
+        #Write the priors used in the fit, in the format of the priors file
+        with open(filename, 'w') as f:
+            f.write('# name type values\n')
+            for ii in range(self.ndims):
+                if self.prtype[ii] == 'free':
+                   vals = self.bounds[ii]
+                elif self.prtype[ii] == 'gauss':
+                   vals = [self.gauss_mean[ii], self.gauss_sig[ii], self.bounds[ii][0], self.bounds[ii][1]]
+                else:
+                   vals = self.prvals[ii]
+                f.write('{} {} {}\n'.format(self.parnames[ii].ljust(12), self.prtype[ii].ljust(6), ' '.join(['{:g}'.format(v) for v in vals])))
 
     def _losvd_rfft(self, vel, sigma, spid):
         """Generate analytic fourier transform of the LOSVD following Cappellari et al. 2016 and pPXF,
@@ -564,19 +635,11 @@ class sps_spec_fitter:
         if all(b[0] <= v <= b[1] for v, b in zip(p, self.bounds)):
             
             pav = 0
-            if self.Gpriors is not None:
-              for par in range(ndim):
-                if self.Gpriors[2*par] != 'none' and self.Gpriors[(2*par)+1] != 'none':
-                  val = float(self.Gpriors[2*par])
-                  sig = float(self.Gpriors[(2*par)+1])
+            for par in range(ndim):
+                if self.prtype[par] == 'gauss':
+                  val = self.gauss_mean[par]
+                  sig = self.gauss_sig[par]
                   pav  +=  -0.5*(((p[par]-val)/sig)**2 + np.log(2.*np.pi*sig**2))
-            
-            if self.priorAext is not None:
-               
-               #Careful here, Av and Avext are the first two pars of the array after the sfh pars
-               aval = self.priorAext[0]*p[self.sfh_npars] #[1.17,0.01]
-               sav  = self.priorAext[1]
-               pav  +=  -0.5*(((p[self.sfh_npars+1]-aval)/sav)**2 + np.log(2.*np.pi*sav**2))
             
             return pav
 
@@ -630,17 +693,17 @@ class sps_spec_fitter:
     #This should be used with Dynesty
     def lnlhood_dy(self, p):
         
-        return  self.lnlhood_worker(p)
+        return  self.lnlhood_worker(self.full_pars(p))
 
     #This should be used with Multinest
     def lnlhood_mn(self, p, ndim, nparams):
         
-        return self.lnlhood_worker(p)
+        return self.lnlhood_worker(self.full_pars([p[ii] for ii in range(ndim)]))
     
     #This should be used with UltraNest    
     def lnlhood_un(self, p):
         
-        val = self.lnlhood_worker(p)
+        val = self.lnlhood_worker(self.full_pars(p))
         if np.isfinite(val):
           return val
         else:

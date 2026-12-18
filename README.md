@@ -68,8 +68,24 @@ mc-spf <CATALOG> <FILTERS> <MODE> [OPTIONS]
 -   `--nlive <N>`: Number of live points for the sampler (default: 500).
 -   `--sampeff <FLOAT>`: Sampling efficiency (default: 0.7).
 -   `--photres <R>`: Maximum resolution R=lambda/dlambda (pixel sampling) of the model grid used for photometry (default: 5000, 0 for the native grid). Spectra always use the native resolution of the models.
+-   `--priors <FILE>`: Priors file, see below. It replaces the old `--avrange`, `--fescrange`, `--sigrange`, `--velrange` and `--sfhparNrange` options (deprecated).
 -   `--write_models`: Write best-fit model spectra to FITS files.
     Use '-h' to see more options.
+
+### Priors File
+
+One line per parameter: name, type, values. Parameters not in the file keep their default range.
+
+```
+# name     type    values
+Av         free    0  3        # flat prior between 0 and 3
+fesc       fixed   0           # not fitted
+lnf1       gauss   0  0.5      # Gaussian prior (optional min max after sigma)
+Av_extra   ratio   1.17        # Av_extra = 1.17*Av, not fitted (this is the default)
+```
+
+Fixed and ratio parameters are not seen by the solver, so the fit is faster. They are still written in the output files, so the columns are always the same.
+The priors used are saved in `Fits/idXXXX_priors.txt`.
 
 ## Examples
 
@@ -103,7 +119,7 @@ mc-spf TESTDATA_phot.fits filters.txt PLOT --objlist 1741
 ## Output Structure
 
 The code generates two main output directories:
--   `Fits/`: Contains posterior samples (`post_equal_weights.dat`), statistics (`stats.dat`), and resumed run data.
+-   `Fits/`: Contains posterior samples (`post_equal_weights.dat`), statistics (`stats.dat`), the priors used (`priors.txt`), and resumed run data.
 -   `Plots/`: Contains PDF summary plots (`idXXXX_summary.pdf`) and best-fit value tables.
 
 ## Authors
