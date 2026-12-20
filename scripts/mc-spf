@@ -233,8 +233,11 @@ if __name__ == "__main__":
                                                              for delayed tau models, or a fits file for custom made sfhs default=exp')
     grpinp.add_argument('--funit',     default= 'mJy', help='The flux unit of the input photometry, values allowed: mJy, uJy, nJy. Default = mJy')
     grpinp.add_argument('--spfunit',   default= 1E-20, help='The flux unit of the input spectrum. Default = 1E-20')
-    grpinp.add_argument('--emimetal',  default= 0.02,  type=float, help='Emission line metallicity. Default = 0.02 (Solar value)')
-    grpinp.add_argument('--emimetalinterp',dest='emimetalinterp', action='store_true', help='Interpolate emission lines to requested metallicity.')
+    grpinp.add_argument('--sfh2',      default= None,  help='Fits file of a second SFH grid (e.g. a burst), summed to the one given in --sfh. \
+                                                             Its parameters must be parameters of the first grid. Default = None')
+    grpinp.add_argument('--emimetal',  default= None,  type=float, help='Emission line metallicity (absolute Z), it fixes logZ_gas. Default = tied to the \
+                                                             stellar metallicity, or the metallicity of the models')
+    grpinp.add_argument('--emimetalinterp',dest='emimetalinterp', action='store_true', help='DEPRECATED, the emission lines are always interpolated.')
     grpinp.add_argument('--emimodel',  default= '2017',  help="Emission line CLOUDY table (can only be '2017' or '2018') ")
     grpinp.add_argument('--useleitatt',dest='useleitatt',  action = 'store_true', help='If set, use the Leitherer et al. (2002) attenuation curve below 1500A.')
     grpinp.add_argument('--dustemimodel',default= 'DH02',  help="Dust Emission model to be used (can only be 'DH02' or 'DL14')")
@@ -519,6 +522,8 @@ if __name__ == "__main__":
     
     #Priors: the default is followed by the lines of the priors file (a later line replaces an earlier one)
     priors = [['Av_extra', 'tied', 'Av', '1.17']]
+    if args.emimetal is not None:
+       priors.append(['logZ_gas', 'fixed', str(np.log10(args.emimetal/0.02))])
     if args.priors is not None:
        with open(args.priors) as file:
           for line in file:
@@ -529,8 +534,8 @@ if __name__ == "__main__":
     #Read the models once, they do not depend on the object and are shared by all the objects
     models = sps_model_library(model_file, modeldir=modeldir+'Dust_Emi_models/', filtdir=modeldir+'Filters/', \
                sfh_pars=sfh_pars, sfh_type=sfh_type, sfh_age_par=sfh_age_par, emimodel=args.emimodel, \
-               emimetal=args.emimetal, emimetalinterp=args.emimetalinterp, dustemimodel=args.dustemimodel, \
-               useleitatt=args.useleitatt, photres=args.photres, read_sfh=args.mode not in ['FIT','FITSPEC','FITPHOT'])
+               dustemimodel=args.dustemimodel, useleitatt=args.useleitatt, photres=args.photres, \
+               read_sfh=args.mode not in ['FIT','FITSPEC','FITPHOT'], sfh2_file=args.sfh2)
     
     for ind in range(nobj):
         
@@ -656,10 +661,6 @@ if __name__ == "__main__":
           polymax = [3,3,3,3,3,3]
         
             
-        #ISSUE HERE    
-        parameters = [] + sfh_pars
-        parameters += ['Av', 'Av_extra', 'Dale_alpha', 'lMstar', 'sigma', 'vel', 'sigma_gas', 'age_gas', 'ion_gas', 'fesc', 'lnf1', 'lnf2']
-        
         if args.mode =='FIT' or args.mode=='FITSPEC' or args.mode == 'FITPHOT':
          
          if args.refit or not os.path.exists('{0}post_equal_weights.dat'.format(out_fmt.format(obj))):
@@ -671,9 +672,10 @@ if __name__ == "__main__":
                    polymax=polymax, cosmo=cosmo, sfh_pars=sfh_pars, sfh_type=sfh_type, \
                    sfh_age_par = sfh_age_par, dl=dl, sfhpar1range=sfhpar1range, \
                    sfhpar2range=sfhpar2range,sfhpar3range=sfhpar3range,fescrange=fescrange,sigrange=sigrange,\
-                   velrange=velrange,avrange=avrange,emimetal=args.emimetal,emimetalinterp=args.emimetalinterp,emimodel=args.emimodel,dustemimodel=args.dustemimodel,\
+                   velrange=velrange,avrange=avrange,emimodel=args.emimodel,dustemimodel=args.dustemimodel,\
                    useleitatt=args.useleitatt, spfunit=spfunit, models=models) as temp:
-        
+              
+              parameters = temp.parnames
               
               if args.solver == 'ultranest':
                 
@@ -778,9 +780,10 @@ if __name__ == "__main__":
                     this_obj_bands, this_obj_islim, spec_in=spec_file, cropspec=cropspec, \
                     filtdir=modeldir+'Filters/', modeldir=modeldir+'Dust_Emi_models/', \
                     res_in=res_file, polymax=polymax, cosmo=cosmo, sfh_pars=sfh_pars, sfh_type=sfh_type, \
-                    sfh_age_par=sfh_age_par, dl=dl, emimetal=args.emimetal,emimetalinterp=args.emimetalinterp,emimodel=args.emimodel,dustemimodel=args.dustemimodel,\
+                    sfh_age_par=sfh_age_par, dl=dl, emimodel=args.emimodel,dustemimodel=args.dustemimodel,\
                     useleitatt=args.useleitatt, spfunit=spfunit, models=models) as temp:
                                 
+                parameters = temp.parnames
                 a = SimpleAnalyzer(n_params=temp.ndims, outputfiles_basename=out_fmt.format(obj))
                 values = a.get_equal_weighted_posterior()
                 
@@ -851,7 +854,7 @@ if __name__ == "__main__":
                 
                 #Calculate SFR
                 nsamp = 500
-                mstarind = temp.sfh_npars+3
+                mstarind = temp.parnames.index('lMstar')
                 sfr_samp = np.zeros(nsamp)
                 rsamples = np.random.randint(values.shape[0], size=nsamp)
                 
@@ -869,7 +872,7 @@ if __name__ == "__main__":
                 perclsfr = np.percentile(sfr_samp, [16,50,84])
                 print('      RESULTS Best fit for parameter {0}: {1:8.3f} + {2:7.3f} - {3:7.3f} (DERIVED)'.format('lSFR'.ljust(10), medlsfr, abs(perclsfr[2]-medlsfr), abs(perclsfr[0]-medlsfr)))
     
-                zupd = (1.+this_obj_z)*(1.+meds[temp.sfh_npars+5]*1e13/temp.clight)-1
+                zupd = (1.+this_obj_z)*(1.+meds[temp.parnames.index('vel')]*1e13/temp.clight)-1
     
                 mflux, mphot = temp.reconstruct_phot(meds, temp.ndims)
                 
@@ -892,13 +895,13 @@ if __name__ == "__main__":
                 else:
                   if args.overrideid:
                     fig.text(0.08, 0.94-0.005*temp.n_spec, '${0}~~~~~ z = {1:.5f} ~~~~~ \\log(M_*) = {2:.2f} ~~~~~ \\log(SFR) = {3:.3f} ~~~~~ A_V = {4:.2f} ~~~~~ \\ln Z = {5:.2f}\\pm{6:.2f}$' \
-                         .format(args.overrideid, this_obj_z, meds[mstarind], medlsfr, meds[temp.sfh_npars+0], lnz, dlnz), transform=fig.transFigure)
+                         .format(args.overrideid, this_obj_z, meds[mstarind], medlsfr, meds[temp.parnames.index('Av')], lnz, dlnz), transform=fig.transFigure)
                   elif np.isfinite(lnz) and np.isfinite(dlnz):
                     fig.text(0.08, 0.94-0.005*temp.n_spec, '$\\mathrm{{ID}} = {0}~~~~~ z = {1:.5f} ~~~~~ \\log(M_*) = {2:.2f} ~~~~~ \\log(SFR) = {3:.3f} ~~~~~ A_V = {4:.2f} ~~~~~ \\ln Z = {5:.2f}\\pm{6:.2f}$' \
-                         .format(obj, this_obj_z, meds[mstarind], medlsfr, meds[temp.sfh_npars+0], lnz, dlnz), transform=fig.transFigure)
+                         .format(obj, this_obj_z, meds[mstarind], medlsfr, meds[temp.parnames.index('Av')], lnz, dlnz), transform=fig.transFigure)
                   else:
                     fig.text(0.08, 0.94-0.005*temp.n_spec, '$\\mathrm{{ID}} = {0}~~~~~ z = {1:.5f} ~~~~~ \\log(M_*) = {2:.2f} ~~~~~ \\log(SFR) = {3:.3f} ~~~~~ A_V = {4:.2f}$' \
-                         .format(obj, this_obj_z, meds[mstarind], medlsfr, meds[temp.sfh_npars+0]), transform=fig.transFigure)
+                         .format(obj, this_obj_z, meds[mstarind], medlsfr, meds[temp.parnames.index('Av')]), transform=fig.transFigure)
                 
                 
                 spfscale = 1./temp.spfunit 
@@ -970,13 +973,13 @@ if __name__ == "__main__":
                        axsr[spid].plot(10**temp.log_wl[spid][temp.goodpix_spec[spid]],  ((totspec - temp.log_obj[spid])*temp.spec_norm[spid]*spfscale)[temp.goodpix_spec[spid]], 'ko', ms=2.0, alpha=1.0, mec='None', mfc='black')
                        axsr[spid].plot(10**temp.log_wl[spid][~temp.goodpix_spec[spid]], ((totspec - temp.log_obj[spid])*temp.spec_norm[spid]*spfscale)[~temp.goodpix_spec[spid]], 'o', ms=2.0, alpha=1.0, mec='None', mfc='darkgrey', color='darkgrey')
                        
-                       axsr[spid].fill_between(10**temp.log_wl[spid], (-1*np.exp(meds[temp.sfh_npars+10+spid])*temp.log_noise[spid]*temp.spec_norm[spid]*spfscale), (1*np.exp(meds[temp.sfh_npars+10+spid])*temp.log_noise[spid]*temp.spec_norm[spid]*spfscale), color='lightgrey')
+                       axsr[spid].fill_between(10**temp.log_wl[spid], (-1*np.exp(meds[temp.parnames.index('lnf1')+spid])*temp.log_noise[spid]*temp.spec_norm[spid]*spfscale), (1*np.exp(meds[temp.parnames.index('lnf1')+spid])*temp.log_noise[spid]*temp.spec_norm[spid]*spfscale), color='lightgrey')
                        
                        axsr_range = np.abs(np.percentile(((totspec - temp.log_obj[spid])*temp.spec_norm[spid]*spfscale)[temp.goodpix_spec[spid]],[5,95]))
                        axsr[spid].axis([(10**temp.log_wl[spid]).min(),(10**temp.log_wl[spid]).max(),-1*np.max(axsr_range), +1*np.max(axsr_range)])
                                                   
                        #Calculate spec chiquare
-                       spec_chisq[spid] = np.nansum((((totspec - temp.log_obj[spid])/(np.exp(meds[temp.sfh_npars+10+spid])*temp.log_noise[spid]))[temp.goodpix_spec[spid]])**2)
+                       spec_chisq[spid] = np.nansum((((totspec - temp.log_obj[spid])/(np.exp(meds[temp.parnames.index('lnf1')+spid])*temp.log_noise[spid]))[temp.goodpix_spec[spid]])**2)
                        spec_chisq[spid] /= (temp.goodpix_spec[spid]).sum()
                        
                        print('      RESULTS Reduced Spec {} Chi square: {:7.3f}'.format(spid, spec_chisq[spid]))
@@ -1088,7 +1091,7 @@ if __name__ == "__main__":
                    parx_str = args.parxstr
                    parx_unit = ''
                 else:
-                   parx_str = sfh_pars[1].lower()
+                   parx_str = temp.sfh_names[1].lower()
                 
                    if 'age' in parx_str.lower() or 'tau' in parx_str.lower():
                       parx_unit = '['+temp.timeunit+']'
@@ -1099,7 +1102,7 @@ if __name__ == "__main__":
                    pary_str = args.parystr
                    pary_unit= ''
                 else:
-                   pary_str = sfh_pars[0].lower()
+                   pary_str = temp.sfh_names[0].lower()
 
                    if 'age' in pary_str.lower() or 'tau' in pary_str.lower():
                       pary_unit = '['+temp.timeunit+']'
@@ -1125,9 +1128,10 @@ if __name__ == "__main__":
                     this_obj_bands, this_obj_islim, spec_in=spec_file, cropspec=cropspec, \
                     filtdir=modeldir+'Filters/', modeldir=modeldir+'Dust_Emi_models/', \
                     res_in=res_file, polymax=polymax, cosmo=cosmo, sfh_pars=sfh_pars, sfh_type=sfh_type, \
-                    sfh_age_par=sfh_age_par, dl=dl, emimetal=args.emimetal,emimetalinterp=args.emimetalinterp,emimodel=args.emimodel,dustemimodel=args.dustemimodel,\
+                    sfh_age_par=sfh_age_par, dl=dl, emimodel=args.emimodel,dustemimodel=args.dustemimodel,\
                     useleitatt=args.useleitatt, spfunit=spfunit, models=models) as temp:
                                 
+                parameters = temp.parnames
                 a = SimpleAnalyzer(n_params=temp.ndims, outputfiles_basename=out_fmt.format(obj))
                 values = a.get_equal_weighted_posterior()
                 
@@ -1187,7 +1191,7 @@ if __name__ == "__main__":
                 
                 #Calculate SFR
                 nsamp = 500
-                mstarind = temp.sfh_npars+3
+                mstarind = temp.parnames.index('lMstar')
                 sfr_samp = np.zeros(nsamp)
                 rsamples = np.random.randint(values.shape[0], size=nsamp)
                 
@@ -1205,7 +1209,7 @@ if __name__ == "__main__":
                 perclsfr = np.percentile(sfr_samp, [16,50,84])
                 print('      RESULTS Best fit for parameter {0}: {1:8.3f} + {2:7.3f} - {3:7.3f} (DERIVED)'.format('lSFR'.ljust(10), medlsfr, abs(perclsfr[2]-medlsfr), abs(perclsfr[0]-medlsfr)))
     
-                zupd = (1.+this_obj_z)*(1.+meds[temp.sfh_npars+5]*1e13/temp.clight)-1
+                zupd = (1.+this_obj_z)*(1.+meds[temp.parnames.index('vel')]*1e13/temp.clight)-1
     
                 mflux, mphot = temp.reconstruct_phot(meds, temp.ndims)
                 
@@ -1273,13 +1277,13 @@ if __name__ == "__main__":
                        axsr[spid].plot(10**temp.log_wl[spid][temp.goodpix_spec[spid]],  ((totspec - temp.log_obj[spid])*temp.spec_norm[spid]*spfscale)[temp.goodpix_spec[spid]], 'ko', ms=2.0, alpha=1.0, mec='None', mfc='black')
                        axsr[spid].plot(10**temp.log_wl[spid][~temp.goodpix_spec[spid]], ((totspec - temp.log_obj[spid])*temp.spec_norm[spid]*spfscale)[~temp.goodpix_spec[spid]], 'o', ms=2.0, alpha=1.0, mec='None', mfc='darkgrey', color='darkgrey')
                        
-                       axsr[spid].fill_between(10**temp.log_wl[spid], (-1*np.exp(meds[temp.sfh_npars+10+spid])*temp.log_noise[spid]*temp.spec_norm[spid]*spfscale), (1*np.exp(meds[temp.sfh_npars+10+spid])*temp.log_noise[spid]*temp.spec_norm[spid]*spfscale), color='lightgrey')
+                       axsr[spid].fill_between(10**temp.log_wl[spid], (-1*np.exp(meds[temp.parnames.index('lnf1')+spid])*temp.log_noise[spid]*temp.spec_norm[spid]*spfscale), (1*np.exp(meds[temp.parnames.index('lnf1')+spid])*temp.log_noise[spid]*temp.spec_norm[spid]*spfscale), color='lightgrey')
                        
                        axsr_range = np.abs(np.percentile(((totspec - temp.log_obj[spid])*temp.spec_norm[spid]*spfscale)[temp.goodpix_spec[spid]],[5,95]))
                        axsr[spid].axis([(10**temp.log_wl[spid]).min(),(10**temp.log_wl[spid]).max(),-1*np.max(axsr_range), +1*np.max(axsr_range)])
                                                   
                        #Calculate spec chiquare
-                       spec_chisq[spid] = np.nansum((((totspec - temp.log_obj[spid])/(np.exp(meds[temp.sfh_npars+10+spid])*temp.log_noise[spid]))[temp.goodpix_spec[spid]])**2)
+                       spec_chisq[spid] = np.nansum((((totspec - temp.log_obj[spid])/(np.exp(meds[temp.parnames.index('lnf1')+spid])*temp.log_noise[spid]))[temp.goodpix_spec[spid]])**2)
                        spec_chisq[spid] /= (temp.goodpix_spec[spid]).sum()
                        
                        print('      RESULTS Reduced Spec {} Chi square: {:7.3f}'.format(spid, spec_chisq[spid]))
@@ -1330,9 +1334,10 @@ if __name__ == "__main__":
                     this_obj_bands, this_obj_islim, spec_in=spec_file, cropspec=cropspec, \
                     filtdir=modeldir+'Filters/', modeldir=modeldir+'Dust_Emi_models/', \
                     res_in=res_file, polymax=polymax, cosmo=cosmo, sfh_pars=sfh_pars, sfh_type=sfh_type, \
-                    sfh_age_par=sfh_age_par, dl=dl, emimetal=args.emimetal,emimodel=args.emimodel,dustemimodel=args.dustemimodel,\
+                    sfh_age_par=sfh_age_par, dl=dl, emimodel=args.emimodel,dustemimodel=args.dustemimodel,\
                     useleitatt=args.useleitatt, spfunit=spfunit, models=models) as temp:
                                 
+                parameters = temp.parnames
                 a = SimpleAnalyzer(n_params=temp.ndims, outputfiles_basename=out_fmt.format(obj))
                 values = a.get_equal_weighted_posterior()
                 
@@ -1404,9 +1409,10 @@ if __name__ == "__main__":
                     this_obj_bands, this_obj_islim, spec_in=spec_file, cropspec=cropspec, \
                     filtdir=modeldir+'Filters/', modeldir=modeldir+'Dust_Emi_models/', \
                     res_in=res_file, polymax=polymax, cosmo=cosmo, sfh_pars=sfh_pars, sfh_type=sfh_type, \
-                    sfh_age_par=sfh_age_par, dl=dl, emimetal=args.emimetal,emimodel=args.emimodel,\
+                    sfh_age_par=sfh_age_par, dl=dl, emimodel=args.emimodel,\
                     useleitatt=args.useleitatt, models=models) as temp:
                                 
+                parameters = temp.parnames
                 a = SimpleAnalyzer(n_params=temp.ndims, outputfiles_basename=out_fmt.format(obj))
                 values = a.get_equal_weighted_posterior()
                 
@@ -1477,7 +1483,7 @@ if __name__ == "__main__":
                 
                 #Calculate SFR
                 nsamp = 500
-                mstarind = temp.sfh_npars+3
+                mstarind = temp.parnames.index('lMstar')
                 sfr_samp = np.zeros(nsamp)
                 rsamples = np.random.randint(values.shape[0], size=nsamp)
                                 
@@ -1494,7 +1500,7 @@ if __name__ == "__main__":
                 perclsfr = np.percentile(sfr_samp, [16,50,84])
                 print('      RESULTS Best fit for parameter {0}: {1:8.3f} + {2:7.3f} - {3:7.3f} (DERIVED)'.format('lSFR'.ljust(10), medlsfr, abs(perclsfr[2]-medlsfr), abs(perclsfr[0]-medlsfr)))
     
-                zupd = (1.+this_obj_z)*(1.+meds[4]*1e13/temp.clight)-1
+                zupd = (1.+this_obj_z)*(1.+meds[temp.parnames.index('vel')]*1e13/temp.clight)-1
     
                 mflux, mphot = temp.reconstruct_phot(meds, temp.ndims)
                 
@@ -1567,13 +1573,13 @@ if __name__ == "__main__":
                        axsr[spid].plot(10**temp.log_wl[spid][temp.goodpix_spec[spid]],  ((totspec - temp.log_obj[spid])*temp.spec_norm[spid]*spfscale)[temp.goodpix_spec[spid]], 'ko', ms=2.0, alpha=1.0, mec='None', mfc='black')
                        axsr[spid].plot(10**temp.log_wl[spid][~temp.goodpix_spec[spid]], ((totspec - temp.log_obj[spid])*temp.spec_norm[spid]*spfscale)[~temp.goodpix_spec[spid]], 'o', ms=2.0, alpha=1.0, mec='None', mfc='darkgrey', color='darkgrey')
                        
-                       axsr[spid].fill_between(10**temp.log_wl[spid], (-1*np.exp(meds[temp.sfh_npars+10+spid])*temp.log_noise[spid]*temp.spec_norm[spid]*spfscale), (1*np.exp(meds[temp.sfh_npars+10+spid])*temp.log_noise[spid]*temp.spec_norm[spid]*spfscale), color='lightgrey')
+                       axsr[spid].fill_between(10**temp.log_wl[spid], (-1*np.exp(meds[temp.parnames.index('lnf1')+spid])*temp.log_noise[spid]*temp.spec_norm[spid]*spfscale), (1*np.exp(meds[temp.parnames.index('lnf1')+spid])*temp.log_noise[spid]*temp.spec_norm[spid]*spfscale), color='lightgrey')
                        
                        axsr_range = np.abs(np.percentile(((totspec - temp.log_obj[spid])*temp.spec_norm[spid]*spfscale)[temp.goodpix_spec[spid]],[2,98]))
                        axsr[spid].axis([(10**temp.log_wl[spid]).min(),(10**temp.log_wl[spid]).max(),-1*np.max(axsr_range), +1*np.max(axsr_range)])
                                                   
                        #Calculate spec chiquare
-                       spec_chisq[spid] = np.nansum((((totspec - temp.log_obj[spid])/(np.exp(meds[temp.sfh_npars+10+spid])*temp.log_noise[spid]))[temp.goodpix_spec[spid]])**2)
+                       spec_chisq[spid] = np.nansum((((totspec - temp.log_obj[spid])/(np.exp(meds[temp.parnames.index('lnf1')+spid])*temp.log_noise[spid]))[temp.goodpix_spec[spid]])**2)
                        spec_chisq[spid] /= (temp.goodpix_spec[spid]).sum()
                        
                        print('      RESULTS Reduced Spec {} Chi square: {:7.3f}'.format(spid, spec_chisq[spid]))

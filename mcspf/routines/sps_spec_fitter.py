@@ -12,7 +12,6 @@ from bisect import bisect_left
 import astropy.units as u
 import astropy.stats as stats
 import sys
-import itertools
 from contextlib import contextmanager
 
 #Imports specific for the full version
@@ -38,8 +37,8 @@ class sps_spec_fitter:
             cropspec=[100,20000], spec_in=[None], res_in=[None], polymax=[20,20,20,20,20], \
             fit_spec=True, fit_phot=True, priors=None, modeldir='./', filtdir='./', dl=None, cosmo=None, \
             sfh_pars=['TAU','AGE'], sfh_type='exp', sfh_age_par = -1, sfhpar1range = None, sfhpar2range=None, sfhpar3range=None, \
-            emimodel='2018', emimetal=0.02, emimetalinterp=False, dustemimodel='DH02', avrange=[0.,4.],velrange=[-250.,250.], sigrange = [1,500.], fescrange=[0.,1.],\
-            useleitatt=False, spfunit = 1E-20, models=None, photres=5000):
+            emimodel='2018', dustemimodel='DH02', avrange=[0.,4.],velrange=[-250.,250.], sigrange = [1,500.], fescrange=[0.,1.],\
+            useleitatt=False, spfunit = 1E-20, models=None, photres=5000, sfh2_file=None):
         
         """ Class for dealing with MultiNest fitting """
         
@@ -63,8 +62,6 @@ class sps_spec_fitter:
         self.res_in = res_in
         self.cropspec = cropspec
         self.polymax = polymax
-        self.emimetal = emimetal
-        self.emimetalinterp = emimetalinterp
         self.spfunit = spfunit
         
         #constants
@@ -95,8 +92,8 @@ class sps_spec_fitter:
         #emission, filter database), unless a model library shared by several objects is given
         if models is None:
             models = sps_model_library(phot_mod_file, modeldir=modeldir, filtdir=filtdir, sfh_pars=sfh_pars, \
-                       sfh_type=sfh_type, sfh_age_par=sfh_age_par, emimodel=emimodel, emimetal=emimetal, \
-                       emimetalinterp=emimetalinterp, dustemimodel=dustemimodel, useleitatt=useleitatt, photres=photres)
+                       sfh_type=sfh_type, sfh_age_par=sfh_age_par, emimodel=emimodel, dustemimodel=dustemimodel, \
+                       useleitatt=useleitatt, photres=photres, sfh2_file=sfh2_file)
         self.models = models
         
         #Take the model quantities from the library. These are not copies, the arrays are shared 
@@ -104,7 +101,6 @@ class sps_spec_fitter:
         self.mod_lib   = models.mod_lib
         self.timeunit  = models.timeunit
         self.sfh_pars  = models.sfh_pars
-        self.sfh_npars = models.sfh_npars
         self.grid_arr  = models.grid_arr
         self.par_len   = models.par_len
         self.interp    = models.interp
@@ -113,6 +109,25 @@ class sps_spec_fitter:
         self.sfh_grid  = models.sfh_grid
         self.sfh_array = models.sfh_array
         self.age_max   = models.age_max
+        
+        #SFH parameters: the parameters of the model grid (ngrid), plus the amplitude of the second SFH if given
+        self.ngrid     = models.sfh_npars
+        self.sfh_npars = models.sfh_npars
+        self.sfh_names = list(models.sfh_names)
+        
+        #Second SFH grid. Its amplitude SFH2FAC is the ratio of the mass formed in the second SFH to the mass formed in the first
+        self.sfh2 = models.sfh2
+        self.mod_grid2_hr, self.fym_grid2_hr = None, None
+        if self.sfh2:
+           self.sfh_npars += 1
+           self.sfh_names.append('SFH2FAC')
+           self.sfh2_ind     = [models.sfh_pars.index(par) for par in models.sfh2_pars]
+           self.grid2_arr    = models.grid2_arr
+           self.interp2      = models.interp2
+           self.phy_grid2    = models.phy_grid2
+           self.sfh_grid2    = models.sfh_grid2
+           self.mod_grid2_hr = models.mod_grid2_hr
+           self.fym_grid2_hr = models.fym_grid2_hr
         
         #native resolution grid, used for the spectra
         self.wl_hr       = models.wl_hr
@@ -126,6 +141,8 @@ class sps_spec_fitter:
         self.wl_weights = models.wl_weights
         self.mod_grid   = models.mod_grid
         self.fym_grid   = models.fym_grid
+        self.mod_grid2  = models.mod_grid2
+        self.fym_grid2  = models.fym_grid2
         self.k_cal      = models.k_cal
         self.lnatt_cal  = models.lnatt_cal
         self.red_wl     = self.wl * (1.+self.redshift)
@@ -142,6 +159,7 @@ class sps_spec_fitter:
         self.emm_wls       = models.emm_wls
         self.emm_ages      = models.emm_ages
         self.emm_ions      = models.emm_ions
+        self.emm_logz      = models.emm_logz
         self.emm_lines_all = models.emm_lines_all
         
         #dust emission
@@ -173,9 +191,16 @@ class sps_spec_fitter:
         self.iphot2 = 1./(self.eflux_obs**2)
         self.lim_obs = lim_obs
         
-        #Parameter names, in the same order as the columns of the output files
-        self.parnames = list(self.sfh_pars) + ['Av', 'Av_extra', 'Dale_alpha', 'lMstar', 'sigma', 'vel', \
-                        'sigma_gas', 'age_gas', 'ion_gas', 'fesc', 'lnf1', 'lnf2']
+        if spec_in[0] is not None:
+            self.n_spec = len(spec_in)
+        else:
+            self.n_spec = 0
+        
+        #Parameter names, in the same order as the columns of the output files. lnf2 only with two spectra
+        self.parnames = self.sfh_names + ['Av', 'Av_extra', 'Dale_alpha', 'lMstar', 'sigma', 'vel', \
+                        'sigma_gas', 'age_gas', 'ion_gas', 'logZ_gas', 'fesc', 'lnf1']
+        if self.n_spec == 2:
+            self.parnames.append('lnf2')
         self.ndims = len(self.parnames)
         
         #Priors, one line per parameter: name type values. The types are:
@@ -184,23 +209,33 @@ class sps_spec_fitter:
         self.prvals   = [[] for ii in range(self.ndims)]
         self.tied_to  = np.zeros(self.ndims, dtype=int) - 1
         self.tied_fac = np.zeros(self.ndims)
+        
+        #Default for the gas metallicity: tied to the stellar one, or fixed to the metallicity of the models
+        if 'logZ' in self.sfh_names:
+           default = [['logZ_gas', 'tied', 'logZ', '1']]
+        else:
+           default = [['logZ_gas', 'fixed', str(models.logz_file)]]
         if priors is not None:
-           for line in priors:
-              if line[0] not in self.parnames or line[1] not in ['free', 'fixed', 'gauss', 'tied']:
-                 print('      WARNING: Prior {} not understood. Ignored'.format(' '.join(line)))
-                 continue
-              if line[1] == 'tied' and (len(line) != 4 or line[2] not in self.parnames):
-                 print('      WARNING: Prior {} not understood. Ignored'.format(' '.join(line)))
-                 continue
-              ind = self.parnames.index(line[0])
-              self.prtype[ind] = line[1]
-              if line[1] == 'tied':
-                 self.prvals[ind] = line[2:]
-                 self.tied_to[ind] = self.parnames.index(line[2])
-                 self.tied_fac[ind] = float(line[3])
-              else:
-                 self.prvals[ind] = np.array(line[2:], dtype=float)
-                 self.tied_to[ind] = -1
+           priors = default + priors
+        else:
+           priors = default
+        
+        for line in priors:
+           if line[0] not in self.parnames or line[1] not in ['free', 'fixed', 'gauss', 'tied']:
+              print('      WARNING: Prior {} not understood. Ignored'.format(' '.join(line)))
+              continue
+           if line[1] == 'tied' and (len(line) != 4 or line[2] not in self.parnames):
+              print('      WARNING: Prior {} not understood. Ignored'.format(' '.join(line)))
+              continue
+           ind = self.parnames.index(line[0])
+           self.prtype[ind] = line[1]
+           if line[1] == 'tied':
+              self.prvals[ind] = line[2:]
+              self.tied_to[ind] = self.parnames.index(line[2])
+              self.tied_fac[ind] = float(line[3])
+           else:
+              self.prvals[ind] = np.array(line[2:], dtype=float)
+              self.tied_to[ind] = -1
         
         #A parameter can be tied only to a free or fixed parameter
         for ind in range(self.ndims):
@@ -213,7 +248,7 @@ class sps_spec_fitter:
         sfhparranges = [sfhpar1range, sfhpar2range, sfhpar3range]
         self.bounds = []
         
-        for pp in range(self.sfh_npars):
+        for pp in range(self.ngrid):
             if self.prtype[pp] == 'free' and len(self.prvals[pp]) == 2:
                sfhparranges[pp] = self.prvals[pp]
             if self.prtype[pp] == 'gauss' and len(self.prvals[pp]) == 4:
@@ -221,19 +256,24 @@ class sps_spec_fitter:
             this_sfhpar_lims = self.sanitize_sfhpar_lims(sfhparranges[pp],pp)
             self.bounds.append(this_sfhpar_lims)
         
+        if self.sfh2:
+            self.bounds.append(np.array((0., 1.)))
+        
         self.bounds += [np.array((avrange[0], avrange[1])), np.array((0., 5.)), \
                 np.array((self.dh_alpha[0], self.dh_alpha[-1])), np.array((3,12)), \
                 np.array((sigrange[0], sigrange[1])), np.array((velrange[0], velrange[1])), \
                 np.array((1.,200.)), np.array((self.emm_ages.min(), 10)), \
-                np.array((self.emm_ions.min(), self.emm_ions.max())), np.array((fescrange[0], fescrange[1])), \
-                np.array((-2, 2)), np.array((-2, 2))]
+                np.array((self.emm_ions.min(), self.emm_ions.max())), np.array((self.emm_logz.min(), self.emm_logz.max())), \
+                np.array((fescrange[0], fescrange[1])), np.array((-2, 2))]
+        if self.n_spec == 2:
+            self.bounds.append(np.array((-2, 2)))
         
         #fixed holds the value of the fixed parameters (nan for the others)
         self.fixed = np.zeros(self.ndims) + np.nan
         self.gauss_mean = np.zeros(self.ndims) + np.nan
         self.gauss_sig  = np.zeros(self.ndims) + np.nan
         
-        for ind in range(self.sfh_npars, self.ndims):
+        for ind in range(self.ngrid, self.ndims):
             if self.prtype[ind] == 'free' and len(self.prvals[ind]) == 2:
                self.bounds[ind] = self.prvals[ind]
             if self.prtype[ind] == 'gauss' and len(self.prvals[ind]) == 4:
@@ -275,8 +315,6 @@ class sps_spec_fitter:
         #if an input spectrum is provided, do additional processes
         if spec_in[0] is not None:
             
-            self.n_spec = len(spec_in)
-            
             self.wl_obj       = []
             self.obj          = []
             self.obj_noise    = []
@@ -294,6 +332,8 @@ class sps_spec_fitter:
             self.npad               = []
             self.log_spec_grid      = []
             self.log_fysp_grid      = []
+            self.log_spec_grid2     = []
+            self.log_fysp_grid2     = []
             self.log_emm_wls    = []
             self.log_emm_scales = []
             self.diff_pix       = []
@@ -309,9 +349,6 @@ class sps_spec_fitter:
             for ind in range(self.n_spec):
                 self.spec_init(self.spec_in[ind], self.res_in[ind], self.polymax[ind], self.cropspec[2*ind:2*ind+2])
                 print('      INFO: Polynomial degree used for spectrum {} is: {}'.format(ind+1,self.poly_deg[ind]))
-
-        else:
-          self.n_spec = 0
         
         
     def sanitize_sfhpar_lims(self, sfhparrange, ind):
@@ -439,30 +476,11 @@ class sps_spec_fitter:
         #ax.plot(10**log_wl, obs_kms, '-r')
         #mp.show()
                 
-        #set up storage for log models
-        if self.sfh_npars==1:
-         log_spec_grid = np.zeros((self.par_len[0], n_model_wl), dtype=np.float32)
-         log_fysp_grid = np.zeros((self.par_len[0], n_model_wl), dtype=np.float32)
-         tmprange = [np.arange(self.par_len[0])]
-        elif self.sfh_npars==2:
-         log_spec_grid = np.zeros((self.par_len[0], self.par_len[1], n_model_wl), dtype=np.float32)
-         log_fysp_grid = np.zeros((self.par_len[0], self.par_len[1], n_model_wl), dtype=np.float32)
-         tmprange = [np.arange(self.par_len[0]), np.arange(self.par_len[1])]
-        elif self.sfh_npars==3:
-         log_spec_grid = np.zeros((self.par_len[0], self.par_len[1], self.par_len[2], n_model_wl), dtype=np.float32)
-         log_fysp_grid = np.zeros((self.par_len[0], self.par_len[1], self.par_len[2], n_model_wl), dtype=np.float32)
-         tmprange = [np.arange(self.par_len[0]), np.arange(self.par_len[1]), np.arange(self.par_len[2])]
-        
-        for it in itertools.product(*tmprange):
-            fullit = it + (Ellipsis,)
-            this_templ = self.mod_grid_hr[fullit]  
-            this_young = self.fym_grid_hr[fullit] * this_templ
-            log_spec  = np.interp(10**log_model_wl,  model_spec_wl, this_templ[use_wl]/(1+self.redshift))
-            log_young = np.interp(10**log_model_wl,  model_spec_wl, this_young[use_wl]/(1+self.redshift))
-
-            log_spec_grid[fullit] = log_spec
-            log_fysp_grid[fullit] = log_young/log_spec
-        
+        #models on the log wavelength grid of the spectrum
+        log_spec_grid, log_fysp_grid = self._log_grid(self.mod_grid_hr, self.fym_grid_hr, use_wl, model_spec_wl, log_model_wl)
+        log_spec_grid2, log_fysp_grid2 = None, None
+        if self.sfh2:
+           log_spec_grid2, log_fysp_grid2 = self._log_grid(self.mod_grid2_hr, self.fym_grid2_hr, use_wl, model_spec_wl, log_model_wl)
 
         #cut down emission line arrays for the spectral grid. Lines further than 10 sigma (for the 
         #largest velocity and line width) from the observed range give exactly zero flux and are not used
@@ -472,7 +490,7 @@ class sps_spec_fitter:
         log_emm_use = (emm_obs_wls > 10**log_model_wl[0]) & (emm_obs_wls < 10**log_model_wl[-1]) & \
                       (emm_obs_wls*(1+vmax_frac) > 10**log_wl_edges[0]) & (emm_obs_wls*(1-vmax_frac) < 10**log_wl_edges[-1])
         log_emm_wls = self.emm_wls[log_emm_use] *(1+self.redshift)
-        log_emm_scales = self.emm_scales[:,:,log_emm_use]
+        log_emm_scales = self.emm_scales[:,:,:,log_emm_use]
         
         #tha = np.where((log_emm_wls/(1+self.redshift) > 6560) & (log_emm_wls/(1+self.redshift) < 6565))
         #thb = np.where((log_emm_wls/(1+self.redshift) > 4858) & (log_emm_wls/(1+self.redshift) < 4864))
@@ -504,11 +522,30 @@ class sps_spec_fitter:
         self.obs_kms.append(obs_kms)
         self.log_spec_grid.append(log_spec_grid)
         self.log_fysp_grid.append(log_fysp_grid)
+        self.log_spec_grid2.append(log_spec_grid2)
+        self.log_fysp_grid2.append(log_fysp_grid2)
         self.log_emm_wls.append(log_emm_wls)
         self.log_emm_scales.append(log_emm_scales)
         self.scaled_lambda.append(scaled_lambda)
         self.diff_pix.append(diff_pix)
         self.vsys_pix.append(vsys_pix)
+    
+    def _log_grid(self, mod_grid_hr, fym_grid_hr, use_wl, model_spec_wl, log_model_wl):
+        
+        #Resample the models (and the young fraction) to the log wavelength grid of a spectrum
+        log_spec_grid = np.zeros(mod_grid_hr.shape[:-1]+(len(log_model_wl),), dtype=np.float32)
+        log_fysp_grid = np.zeros_like(log_spec_grid)
+        
+        for it in np.ndindex(mod_grid_hr.shape[:-1]):
+            this_templ = mod_grid_hr[it]  
+            this_young = fym_grid_hr[it] * this_templ
+            log_spec  = np.interp(10**log_model_wl,  model_spec_wl, this_templ[use_wl]/(1+self.redshift))
+            log_young = np.interp(10**log_model_wl,  model_spec_wl, this_young[use_wl]/(1+self.redshift))
+
+            log_spec_grid[it] = log_spec
+            log_fysp_grid[it] = log_young/log_spec
+        
+        return log_spec_grid, log_fysp_grid
     
     #The solvers see only the free parameters: cube has nfree elements
     def _scale_cube_dy(self, cube):
@@ -670,7 +707,7 @@ class sps_spec_fitter:
             if np.all(model_spec == 0.):
                 return -np.inf
 
-            ispec2 = 1./((self.log_noise[ss]*np.exp(p[self.sfh_npars+10+ss]))**2)
+            ispec2 = 1./((self.log_noise[ss]*np.exp(p[self.sfh_npars+11+ss]))**2)
 
             spec_lhood += -0.5*np.nansum((ispec2*(self.log_obj[ss]-model_spec)**2 - np.log(ispec2) + np.log(2.*np.pi))[self.goodpix_spec[ss]])
                   
@@ -721,9 +758,33 @@ class sps_spec_fitter:
         return self.lnlhood_un(p), []
         
     def _get_mstars(self, p):
+        
+        #surviving stellar mass per unit mass formed in the first SFH
+        isfh = tuple(p[:self.ngrid])
+        mstars = self.interp(self.phy_grid, isfh, self.grid_arr)[0]
+        if self.sfh2:
+           mstars += p[self.ngrid]*self.interp2(self.phy_grid2, tuple(p[self.sfh2_ind]), self.grid2_arr)[0]
+        return mstars
     
-        isfh = tuple(p[:self.sfh_npars])
-        return self.interp(self.phy_grid, isfh, self.grid_arr)[0]
+    def _get_models(self, mod_grid, fym_grid, mod_grid2, fym_grid2, p, nwl=None):
+        
+        #Interpolate the models (per unit surviving mass) at p, only the first nwl pixels if given. 
+        #Returns the total and the young spectra. With a second SFH the two spectra are summed
+        #weighting each by its surviving mass
+        isfh = tuple(p[:self.ngrid])
+        spec  = self.interp(mod_grid[...,:nwl], isfh, self.grid_arr)
+        young = self.interp(fym_grid[...,:nwl], isfh, self.grid_arr) * spec
+        
+        if self.sfh2:
+           isfh2 = tuple(p[self.sfh2_ind])
+           mass1 = self.interp(self.phy_grid, isfh, self.grid_arr)[0]
+           mass2 = p[self.ngrid]*self.interp2(self.phy_grid2, isfh2, self.grid2_arr)[0]
+           spec2  = self.interp2(mod_grid2[...,:nwl], isfh2, self.grid2_arr)
+           young2 = self.interp2(fym_grid2[...,:nwl], isfh2, self.grid2_arr) * spec2
+           spec  = (mass1*spec  + mass2*spec2)  / (mass1+mass2)
+           young = (mass1*young + mass2*young2) / (mass1+mass2)
+        
+        return spec, young
 
     def _get_clyman(self, spec, fesc): #compute number of Lyman continuum photons
         #spectrum in erg/s/cm2/A so it returns the flux of ionizing photons not the rate
@@ -743,7 +804,7 @@ class sps_spec_fitter:
         
         return emm_young, emm_old
 
-    def _make_spec_emm(self, vel, sigma, emm_age, emm_ion, spid):
+    def _make_spec_emm(self, vel, sigma, emm_age, emm_ion, emm_z, spid):
         
         vel_pix = vel/self.kms2pix[spid] + self.vsys_pix[spid]
         
@@ -753,7 +814,7 @@ class sps_spec_fitter:
         obs_kms = np.r_[self.obs_kms[spid],self.obs_kms[spid][-1]]
         sigma_pix = np.sqrt(sigma**2+obs_kms**2)/self.kms2pix[spid]
 
-        temp_emm_scales = _interp.bi_interp(self.log_emm_scales[spid], (emm_ion, emm_age), (self.emm_ions, self.emm_ages)) 
+        temp_emm_scales = _interp.tri_interp(self.log_emm_scales[spid], (emm_z, emm_ion, emm_age), (self.emm_logz, self.emm_ions, self.emm_ages)) 
         
         #t1 = np.where((self.log_emm_wls[spid]/(1+self.redshift) > 1215.5) & (self.log_emm_wls[spid]/(1+self.redshift) < 1215.9))
         #t2 = np.where((self.log_emm_wls[spid]/(1+self.redshift) > 1402) & (self.log_emm_wls[spid]/(1+self.redshift) < 1404))
@@ -767,23 +828,22 @@ class sps_spec_fitter:
 
     def reconstruct_spec(self, p, ndim, spid, retall=False):
         
-        #Parameters: SFHpars, Av, Av_ext, Alpha, Lmass, DUMMY, DUMMY, DUMMY, AgeGas, IonGas, Fesc, DUMMY, DUMMY
-        #           sfh_npars    0      1     2     3      4       5      6      7       8      9      10      11
+        #Parameters: SFHpars, Av, Av_ext, Alpha, Lmass, Sigma, Vel, SigmaGas, AgeGas, IonGas, logZGas, Fesc, lnf1, lnf2
+        #           sfh_npars    0      1     2     3      4     5      6        7       8        9      10     11    12
         
-        isfh = tuple(p[:self.sfh_npars])
-        iav, iav_ext, _, ilmass, isig, ivel, isig_gas, iage_gas, iion_gas, ifesc, ilnf0, ilnf1 = p[self.sfh_npars:ndim] 
+        iav, iav_ext, _, ilmass, isig, ivel, isig_gas, iage_gas, iion_gas, izgas, ifesc = p[self.sfh_npars:self.sfh_npars+11] 
         
         #interpolate the photometric grid (non redshifted) only up to the Lyman limit,
         #as it is only needed for the lyman continuum photons (this part of the grid is not binned)
-        spec_model = self.interp(self.mod_grid[...,:self.ilyman+1], isfh, self.grid_arr)
-        frac_model = self.interp(self.fym_grid[...,:self.ilyman+1], isfh, self.grid_arr)
+        spec_model, young_model = self._get_models(self.mod_grid, self.fym_grid, self.mod_grid2, self.fym_grid2, p, self.ilyman+1)
+        old_model = spec_model - young_model
 
         #get number of lyman continuum photons
-        self.clyman_young, temp_young = self._get_clyman(spec_model*frac_model, ifesc)
-        self.clyman_old,   temp_old   = self._get_clyman(spec_model*(1.-frac_model), ifesc)
+        self.clyman_young, temp_young = self._get_clyman(young_model, ifesc)
+        self.clyman_old,   temp_old   = self._get_clyman(old_model, ifesc)
 
         #build the emission line arrays and attenuate given Av and A_extra
-        emm_lines_spec     = self._make_spec_emm(ivel, isig_gas, iage_gas, iion_gas, spid)
+        emm_lines_spec     = self._make_spec_emm(ivel, isig_gas, iage_gas, iion_gas, izgas, spid)
         emm_young, emm_old = self._get_nebular(emm_lines_spec)
 
         #Fobs = Fint*10^(-0.4*Alam/Av*Av)
@@ -792,12 +852,12 @@ class sps_spec_fitter:
         dusty_emm = att_old * emm_old + att_young * emm_young
         
         #interpolate the spectral model grid to given values (this is in the observed frame, i.e. redshifted)
-        hr_spec_model = self.interp(self.log_spec_grid[spid], isfh, self.grid_arr)
-        hr_frac_model = self.interp(self.log_fysp_grid[spid], isfh, self.grid_arr)
+        hr_spec_model, hr_young_model = self._get_models(self.log_spec_grid[spid], self.log_fysp_grid[spid], \
+                                        self.log_spec_grid2[spid], self.log_fysp_grid2[spid], p)
                 
         #attenuate the continuum model and convolve to given dispersion
-        spec_young = self._vel_convolve_fft(hr_spec_model*hr_frac_model, isig, ivel, spid)[:self.npix_obj[spid]]
-        spec_old   = self._vel_convolve_fft(hr_spec_model*(1.-hr_frac_model), isig, ivel, spid)[:self.npix_obj[spid]]
+        spec_young = self._vel_convolve_fft(hr_young_model, isig, ivel, spid)[:self.npix_obj[spid]]
+        spec_old   = self._vel_convolve_fft(hr_spec_model-hr_young_model, isig, ivel, spid)[:self.npix_obj[spid]]
         
         #Now convolve to intrumental resolution only if observations are lower res than model
         if np.all(np.isfinite(self.kernel_kms[spid])):
@@ -807,10 +867,7 @@ class sps_spec_fitter:
         dusty_spec = att_old * spec_old + att_young * spec_young
                 
         #rescaled variance
-        if spid==0:
-           scale_sig = self.log_noise[spid]*np.exp(ilnf0)
-        else:
-           scale_sig = self.log_noise[spid]*np.exp(ilnf1)        
+        scale_sig = self.log_noise[spid]*np.exp(p[self.sfh_npars+11+spid])
         
         #remove shape differences between spectrum and model
         try:
@@ -843,22 +900,21 @@ class sps_spec_fitter:
 
     def reconstruct_phot(self, p, ndim):
 
-        #Parameters: SFHpars, Av, Av_ext, Alpha, Lmass, DUMMY, DUMMY, DUMMY, AgeGas, IonGas, Fesc, DUMMY, DUMMY
-        #                      0      1     2     3      4       5      6      7       8      9      10      11
+        #Parameters: SFHpars, Av, Av_ext, Alpha, Lmass, DUMMY, DUMMY, DUMMY, AgeGas, IonGas, logZGas, Fesc, DUMMY, DUMMY
+        #                      0      1     2     3      4       5      6      7       8        9      10     11     12
         
-        isfh = tuple(p[:self.sfh_npars])
-        iav, iav_ext, ialpha, ilmass, _, _, _, iage_gas, iion_gas, ifesc, _, _ = p[self.sfh_npars:ndim] 
+        iav, iav_ext, ialpha, ilmass, _, _, _, iage_gas, iion_gas, izgas, ifesc = p[self.sfh_npars:self.sfh_npars+11] 
         
         #interpolate the full photometric grid (non redshifted for lyman continuum photons)
-        spec_model = self.interp(self.mod_grid, isfh, self.grid_arr)
-        frac_model = self.interp(self.fym_grid, isfh, self.grid_arr)
+        spec_model, young_model = self._get_models(self.mod_grid, self.fym_grid, self.mod_grid2, self.fym_grid2, p)
+        old_model = spec_model - young_model
 
         #get number of lyman continuum photons
-        self.clyman_young, temp_young   = self._get_clyman(spec_model*frac_model, ifesc)
-        self.clyman_old,   temp_old     = self._get_clyman(spec_model*(1.-frac_model), ifesc)
+        self.clyman_young, temp_young   = self._get_clyman(young_model, ifesc)
+        self.clyman_old,   temp_old     = self._get_clyman(old_model, ifesc)
         
         #### Include nebular emission ####
-        iemm_lines = _interp.bi_interp(self.emm_lines_all, (iion_gas, iage_gas), (self.emm_ions, self.emm_ages)) 
+        iemm_lines = _interp.tri_interp(self.emm_lines_all, (izgas, iion_gas, iage_gas), (self.emm_logz, self.emm_ions, self.emm_ages)) 
         emm_young, emm_old = self._get_nebular(iemm_lines)
 
         #Send model to observed frame, scale flux down and wave up (wave is pre computed as self.wl_red)
@@ -928,11 +984,13 @@ class sps_spec_fitter:
 
     def reconstruct_sfh(self, p, ndim):
         #parameters
-        isfh = tuple(p[:self.sfh_npars])
+        isfh = tuple(p[:self.ngrid])
         
-        #interpolate the sfh grid
+        #interpolate the sfh grid (per unit mass formed in the first SFH)
         sfh_interp = self.interp(self.sfh_grid, isfh, self.grid_arr)
         age_interp = self.interp(self.age_grid, isfh, self.grid_arr)
+        if self.sfh2:
+           sfh_interp += p[self.ngrid]*self.interp2(self.sfh_grid2, tuple(p[self.sfh2_ind]), self.grid2_arr)
 
         return sfh_interp, age_interp[0]
     

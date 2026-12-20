@@ -68,6 +68,8 @@ mc-spf <CATALOG> <FILTERS> <MODE> [OPTIONS]
 -   `--nlive <N>`: Number of live points for the sampler (default: 500).
 -   `--sampeff <FLOAT>`: Sampling efficiency (default: 0.7).
 -   `--photres <R>`: Maximum resolution R=lambda/dlambda (pixel sampling) of the model grid used for photometry (default: 5000, 0 for the native grid). Spectra always use the native resolution of the models.
+-   `--sfh2 <FILE>`: Second SFH grid (e.g. a burst) summed to the one given in `--sfh`, see below.
+-   `--emimetal <Z>`: Emission line metallicity (absolute Z), it fixes `logZ_gas`. By default `logZ_gas` is tied to the stellar metallicity, see below.
 -   `--priors <FILE>`: Priors file, see below. It replaces the old `--avrange`, `--fescrange`, `--sigrange`, `--velrange` and `--sfhparNrange` options (deprecated).
 -   `--write_models`: Write best-fit model spectra to FITS files.
     Use '-h' to see more options.
@@ -85,7 +87,21 @@ sigma_gas  tied    sigma  1    # sigma_gas = 1*sigma, not fitted
 Av_extra   tied    Av  1.17    # Av_extra = 1.17*Av, not fitted (this is the default)
 ```
 
-A parameter can be tied only to a free or fixed parameter. Fixed and tied parameters are not seen by the solver, so the fit is faster. They are still written in the output files, so the columns are always the same.
+A parameter can be tied only to a free or fixed parameter. Fixed and tied parameters are not seen by the solver, so the fit is faster. They are still written in the output files.
+
+### Parameters
+
+The columns of the output files are: the SFH parameters (`PAR1`, `PAR2`, ... of the model grid, then `SFH2FAC` if `--sfh2` is given), `Av`, `Av_extra`, `Dale_alpha`, `lMstar`, `sigma`, `vel`, `sigma_gas`, `age_gas`, `ion_gas`, `logZ_gas`, `fesc`, `lnf1`, and `lnf2` only for objects with two spectra.
+
+A SFH parameter called `METAL` is the stellar metallicity. If its values are all positive they are taken as absolute Z and converted to `logZ` = log(Z/Zsun), with Zsun from the `ZSUN` keyword of the primary header (default 0.02).
+
+`logZ_gas` is the metallicity of the emission lines, log(Z/Zsun) with Zsun=0.02, interpolated in the CLOUDY tables. The default is `logZ_gas tied logZ 1` if the grid has a `METAL` parameter, otherwise it is fixed to the `METAL` keyword of the models (solar if not given). `--emimetal` and the priors file replace the default.
+
+### Two SFH grids
+
+With `--sfh2` the models of a second grid are added to the main grid. The parameters of the second grid (`PAR1`, ... in its primary header) must be parameters of the main grid with the same values, e.g. a burst grid with `TRUNCAGE` and `METAL` added to a main grid with `TRUNCTAU`, `TRUNCAGE` and `METAL`. Both grids are read in the same way (spectra and `MSTAR`, the surviving mass per unit formed mass, and a `_sfh.fits` file for the plots).
+
+`SFH2FAC` is the mass formed in the second SFH divided by the mass formed in the first one (default prior 0-1, it can be changed in the priors file). `lMstar` is the total surviving mass and the SFH in the plots is the sum of the two.
 
 ## Examples
 
