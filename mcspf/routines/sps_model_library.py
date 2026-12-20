@@ -2,6 +2,7 @@
 
 import numpy as np
 import os, warnings
+import itertools
 import astropy.io.fits as fits
 from scipy.special import erf
 from bisect import bisect_left
@@ -91,7 +92,7 @@ class sps_model_library:
         
         self.age_max = int(np.nanmax(self.age_grid))
         self.sfh_array = np.ones((self.age_max), dtype=float)
-        self.sfh_grid = np.zeros(tuple(self.par_len)+(self.age_max,), dtype=np.float32)
+        self.sfh_grid = np.zeros(self.par_len+[self.age_max], dtype=np.float32)
         
         if sfh_type=='custom' and read_sfh:
            
@@ -130,7 +131,7 @@ class sps_model_library:
                  raise NotImplementedError('The values of {} are different in the two SFH grids'.format(self.sfh2_pars[jj]))
            print('      INFO: Second SFH grid {} with parameters {}'.format(os.path.basename(sfh2_file), ' '.join(self.sfh2_names)))
            
-           self.sfh_grid2 = np.zeros(tuple(self.par2_len)+(self.age_max,), dtype=np.float32)
+           self.sfh_grid2 = np.zeros(self.par2_len+[self.age_max], dtype=np.float32)
            sfh_mod_file = sfh2_file.replace('.fits','_sfh.fits')
            if sfh_type=='custom' and read_sfh and os.path.isfile(sfh_mod_file):
               print('      INFO: Reading custom SFH file: {}'.format(sfh_mod_file))
@@ -303,9 +304,9 @@ class sps_model_library:
         self.wl   = self._bin_spectrum(self.wl_hr)
         self.n_wl = len(self.wl)
         
-        self.mod_grid, self.fym_grid = self.bin_grid(self.mod_grid_hr, self.fym_grid_hr)
+        self.mod_grid, self.fym_grid = self.bin_grid(self.mod_grid_hr, self.fym_grid_hr, self.par_len)
         if self.sfh2:
-           self.mod_grid2, self.fym_grid2 = self.bin_grid(self.mod_grid2_hr, self.fym_grid2_hr)
+           self.mod_grid2, self.fym_grid2 = self.bin_grid(self.mod_grid2_hr, self.fym_grid2_hr, self.par2_len)
         
         #Emission lines (they are generated at the native resolution, then binned)
         self.emm_lines_all = self._bin_spectrum(self.emm_lines_all)
@@ -319,16 +320,18 @@ class sps_model_library:
         return np.add.reduceat(spec*self.wl_weights_hr, self.phot_bin_start, axis=-1) / self.wl_weights
         
 
-    def bin_grid(self, mod_grid_hr, fym_grid_hr):
+    def bin_grid(self, mod_grid_hr, fym_grid_hr, par_len):
         
         #Bin the model grid one model at a time (to limit the memory used). The young fraction is 
         #averaged weighting by the flux, i.e. binned young flux / binned total flux
-        mod_grid = np.zeros(mod_grid_hr.shape[:-1] + (self.n_wl,), dtype=np.float32)
+        mod_grid = np.zeros(par_len+[self.n_wl], dtype=np.float32)
         fym_grid = np.zeros_like(mod_grid)
         
-        for imod in np.ndindex(mod_grid_hr.shape[:-1]):
-            mod_grid[imod] = self._bin_spectrum(mod_grid_hr[imod])
-            fym_grid[imod] = self._bin_spectrum(mod_grid_hr[imod]*fym_grid_hr[imod]) / mod_grid[imod]
+        tmprange = [np.arange(n) for n in par_len]
+        for it in itertools.product(*tmprange):
+            fullit = it + (Ellipsis,)
+            mod_grid[fullit] = self._bin_spectrum(mod_grid_hr[fullit])
+            fym_grid[fullit] = self._bin_spectrum(mod_grid_hr[fullit]*fym_grid_hr[fullit]) / mod_grid[fullit]
         
         fym_grid[~np.isfinite(fym_grid)] = 0.
         return mod_grid, fym_grid
@@ -389,10 +392,10 @@ class sps_model_library:
         
         grid_arr, par_len = self.define_model_grid(mfile, num_ext, sfh_pars)
         
-        mod_grid = np.zeros(tuple(par_len)+(self.n_wl,), dtype=np.float32)
+        mod_grid = np.zeros(par_len+[self.n_wl], dtype=np.float32)
         fym_grid = np.zeros_like(mod_grid)
-        age_grid = np.zeros(tuple(par_len)+(2,), dtype=float)
-        phy_grid = np.zeros(tuple(par_len)+(2,), dtype=float)
+        age_grid = np.zeros(par_len+[2], dtype=float)
+        phy_grid = np.zeros(par_len+[2], dtype=float)
         
         #self.wl starts with the model wavelengths, the models are zero on the DH02 extension
         for ii in range(1,num_ext):            

@@ -12,6 +12,7 @@ from bisect import bisect_left
 import astropy.units as u
 import astropy.stats as stats
 import sys
+import itertools
 from contextlib import contextmanager
 
 #Imports specific for the full version
@@ -123,6 +124,7 @@ class sps_spec_fitter:
            self.sfh_names.append('SFH2FAC')
            self.sfh2_ind     = [models.sfh_pars.index(par) for par in models.sfh2_pars]
            self.grid2_arr    = models.grid2_arr
+           self.par2_len     = models.par2_len
            self.interp2      = models.interp2
            self.phy_grid2    = models.phy_grid2
            self.sfh_grid2    = models.sfh_grid2
@@ -477,10 +479,10 @@ class sps_spec_fitter:
         #mp.show()
                 
         #models on the log wavelength grid of the spectrum
-        log_spec_grid, log_fysp_grid = self._log_grid(self.mod_grid_hr, self.fym_grid_hr, use_wl, model_spec_wl, log_model_wl)
+        log_spec_grid, log_fysp_grid = self._log_grid(self.mod_grid_hr, self.fym_grid_hr, self.par_len, use_wl, model_spec_wl, log_model_wl)
         log_spec_grid2, log_fysp_grid2 = None, None
         if self.sfh2:
-           log_spec_grid2, log_fysp_grid2 = self._log_grid(self.mod_grid2_hr, self.fym_grid2_hr, use_wl, model_spec_wl, log_model_wl)
+           log_spec_grid2, log_fysp_grid2 = self._log_grid(self.mod_grid2_hr, self.fym_grid2_hr, self.par2_len, use_wl, model_spec_wl, log_model_wl)
 
         #cut down emission line arrays for the spectral grid. Lines further than 10 sigma (for the 
         #largest velocity and line width) from the observed range give exactly zero flux and are not used
@@ -530,20 +532,22 @@ class sps_spec_fitter:
         self.diff_pix.append(diff_pix)
         self.vsys_pix.append(vsys_pix)
     
-    def _log_grid(self, mod_grid_hr, fym_grid_hr, use_wl, model_spec_wl, log_model_wl):
+    def _log_grid(self, mod_grid_hr, fym_grid_hr, par_len, use_wl, model_spec_wl, log_model_wl):
         
         #Resample the models (and the young fraction) to the log wavelength grid of a spectrum
-        log_spec_grid = np.zeros(mod_grid_hr.shape[:-1]+(len(log_model_wl),), dtype=np.float32)
+        log_spec_grid = np.zeros(par_len+[len(log_model_wl)], dtype=np.float32)
         log_fysp_grid = np.zeros_like(log_spec_grid)
         
-        for it in np.ndindex(mod_grid_hr.shape[:-1]):
-            this_templ = mod_grid_hr[it]  
-            this_young = fym_grid_hr[it] * this_templ
+        tmprange = [np.arange(n) for n in par_len]
+        for it in itertools.product(*tmprange):
+            fullit = it + (Ellipsis,)
+            this_templ = mod_grid_hr[fullit]  
+            this_young = fym_grid_hr[fullit] * this_templ
             log_spec  = np.interp(10**log_model_wl,  model_spec_wl, this_templ[use_wl]/(1+self.redshift))
             log_young = np.interp(10**log_model_wl,  model_spec_wl, this_young[use_wl]/(1+self.redshift))
 
-            log_spec_grid[it] = log_spec
-            log_fysp_grid[it] = log_young/log_spec
+            log_spec_grid[fullit] = log_spec
+            log_fysp_grid[fullit] = log_young/log_spec
         
         return log_spec_grid, log_fysp_grid
     
