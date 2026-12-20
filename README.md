@@ -93,6 +93,8 @@ A parameter can be tied only to a free or fixed parameter. Fixed and tied parame
 
 The columns of the output files are: the SFH parameters (`PAR1`, `PAR2`, ... of the model grid, then `SFH2FAC` if `--sfh2` is given), `Av`, `Av_extra`, `Dale_alpha`, `lMstar`, `sigma`, `vel`, `sigma_gas`, `age_gas`, `ion_gas`, `logZ_gas`, `fesc`, `lnf1`, and `lnf2` only for objects with two spectra.
 
+The first line of `post_equal_weights.dat` has the parameter names. Fits made before `logZ_gas` was added (no names line) can still be plotted: `logZ_gas` is taken from the priors (e.g. `--emimetal`).
+
 A SFH parameter called `METAL` is the stellar metallicity. If its values are all positive they are taken as absolute Z and converted to `logZ` = log(Z/Zsun), with Zsun from the `ZSUN` keyword of the primary header (default 0.02).
 
 `logZ_gas` is the metallicity of the emission lines, log(Z/Zsun) with Zsun=0.02, interpolated in the CLOUDY tables. The default is `logZ_gas tied logZ 1` if the grid has a `METAL` parameter, otherwise it is fixed to the `METAL` keyword of the models (solar if not given). `--emimetal` and the priors file replace the default.

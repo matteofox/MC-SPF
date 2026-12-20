@@ -48,6 +48,29 @@ class SimpleAnalyzer:
                     break
         return stats 
 
+def read_posterior(a, temp):
+    
+    #Posterior samples. Fits made before logZ_gas was added have no line with the parameter names,
+    #no logZ_gas column and always lnf2: logZ_gas is taken from the priors and lnf2 is removed if 
+    #the object has less than two spectra
+    values = a.get_equal_weighted_posterior()
+    with open(a.outputfiles_basename + 'post_equal_weights.dat') as f:
+       first = f.readline()
+    if first[0] == '#' or values.shape[1] != temp.ngrid+13:
+       return values
+    
+    print('      INFO: Old fit without logZ_gas, logZ_gas is taken from the priors')
+    iz = temp.parnames.index('logZ_gas')
+    if temp.prtype[iz] == 'tied':
+       zgas = temp.tied_fac[iz]*values[:,temp.tied_to[iz]]
+    else:
+       zgas = np.zeros(len(values)) + temp.fixed[iz]
+    
+    values = np.insert(values, iz, zgas, axis=1)
+    if temp.n_spec < 2:
+       values = np.delete(values, temp.ndims, axis=1)
+    return values
+
 def fwritesed(temp, obj, mflux, mphot, this_obj_bands, this_obj_z, funit, plotdir, nsamp, nsampwrite):
 
              print('      INFO: Writing SEDs...')
@@ -693,7 +716,7 @@ if __name__ == "__main__":
                 #Add the fixed parameters to the posterior file
                 if rank == 0:
                   mndata = np.loadtxt(out_fmt.format(obj)+'post_equal_weights.dat', ndmin=2)
-                  np.savetxt(out_fmt.format(obj)+'post_equal_weights.dat', np.column_stack((temp.full_samples(mndata[:,:temp.nfree]), mndata[:,-1])), fmt='%.11e')
+                  np.savetxt(out_fmt.format(obj)+'post_equal_weights.dat', np.column_stack((temp.full_samples(mndata[:,:temp.nfree]), mndata[:,-1])), fmt='%.11e', header=' '.join(parameters))
     
               elif args.solver =='dynesty':
                 
@@ -714,7 +737,7 @@ if __name__ == "__main__":
                 # Resample weighted samples.
                 combined = np.column_stack((temp.full_samples(samples), dresults.logl))
                 combined_equal = dyfunc.resample_equal(combined, weights)
-                np.savetxt(out_fmt.format(obj)+'post_equal_weights.dat', combined_equal, fmt='%.11e')
+                np.savetxt(out_fmt.format(obj)+'post_equal_weights.dat', combined_equal, fmt='%.11e', header=' '.join(parameters))
                 
                 # Write stats.dat for compatibility
                 with open(out_fmt.format(obj)+'stats.dat', 'w') as f:
@@ -742,7 +765,7 @@ if __name__ == "__main__":
                   # Convert the equal weights posterior to the MultiNest format: all the params, then logL
                   # PolyChord columns are: weight, -2*logL, params
                   pcdata = np.loadtxt(fitsdir+pc_root+'_equal_weights.txt', ndmin=2)
-                  np.savetxt(out_fmt.format(obj)+'post_equal_weights.dat', np.column_stack((temp.full_samples(pcdata[:,2:2+temp.nfree]), -0.5*pcdata[:,1])), fmt='%.11e')
+                  np.savetxt(out_fmt.format(obj)+'post_equal_weights.dat', np.column_stack((temp.full_samples(pcdata[:,2:2+temp.nfree]), -0.5*pcdata[:,1])), fmt='%.11e', header=' '.join(parameters))
                   
                   # Write stats.dat for compatibility
                   with open(out_fmt.format(obj)+'stats.dat', 'w') as f:
@@ -785,7 +808,7 @@ if __name__ == "__main__":
                                 
                 parameters = temp.parnames
                 a = SimpleAnalyzer(n_params=temp.ndims, outputfiles_basename=out_fmt.format(obj))
-                values = a.get_equal_weighted_posterior()
+                values = read_posterior(a, temp)
                 
                 stat = a.get_stats()
     
@@ -1133,7 +1156,7 @@ if __name__ == "__main__":
                                 
                 parameters = temp.parnames
                 a = SimpleAnalyzer(n_params=temp.ndims, outputfiles_basename=out_fmt.format(obj))
-                values = a.get_equal_weighted_posterior()
+                values = read_posterior(a, temp)
                 
                 stat = a.get_stats()
     
@@ -1339,7 +1362,7 @@ if __name__ == "__main__":
                                 
                 parameters = temp.parnames
                 a = SimpleAnalyzer(n_params=temp.ndims, outputfiles_basename=out_fmt.format(obj))
-                values = a.get_equal_weighted_posterior()
+                values = read_posterior(a, temp)
                 
                 stat = a.get_stats()
     
@@ -1414,7 +1437,7 @@ if __name__ == "__main__":
                                 
                 parameters = temp.parnames
                 a = SimpleAnalyzer(n_params=temp.ndims, outputfiles_basename=out_fmt.format(obj))
-                values = a.get_equal_weighted_posterior()
+                values = read_posterior(a, temp)
                 
                 stat = a.get_stats()
     
