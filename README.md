@@ -85,7 +85,10 @@ fesc       fixed   0           # not fitted
 lnf1       gauss   0  0.5      # Gaussian prior (optional min max after sigma)
 sigma_gas  tied    sigma  1    # sigma_gas = 1*sigma, not fitted
 Av_extra   tied    Av  1.17    # Av_extra = 1.17*Av, not fitted (this is the default)
+logZ       pdf     logz.txt    # prior read from a file (optional min max after the file)
 ```
+
+The file of a `pdf` prior has two columns: the parameter value (increasing) and its probability density, in any normalisation. Further columns are ignored. The path is relative to the priors file. The prior is cut to the range of the model grid (or to the default range of the parameter) and to `min max` if given.
 
 A parameter can be tied only to a free or fixed parameter. Fixed and tied parameters are not seen by the solver, so the fit is faster. They are still written in the output files.
 
@@ -97,7 +100,9 @@ The first line of `post_equal_weights.dat` has the parameter names. Fits made be
 
 A SFH parameter called `METAL` is the stellar metallicity. If its values are all positive they are taken as absolute Z and converted to `logZ` = log(Z/Zsun), with Zsun from the `ZSUN` keyword of the primary header (default 0.02).
 
-`logZ_gas` is the metallicity of the emission lines, log(Z/Zsun) with Zsun=0.02, interpolated in the CLOUDY tables. The default is `logZ_gas tied logZ 1` if the grid has a `METAL` parameter, otherwise it is fixed to the `METAL` keyword of the models (solar if not given). `--emimetal` and the priors file replace the default.
+`logZ_gas` is the metallicity of the emission lines, log(Z/Zsun) with the same Zsun of `logZ`, interpolated in the CLOUDY tables. The solar value of each table (0.019 for 2017, 0.0142 for 2018) is taken into account, so `logZ_gas tied logZ 1` means the same absolute Z. The default is `logZ_gas tied logZ 1` if the grid has a `METAL` parameter, otherwise it is fixed to the `METAL` keyword of the models (solar if not given). `--emimetal` and the priors file replace the default.
+
+SFH parameters with a name starting with `L` (e.g. `LQTAU`, `LQAGE`) are in log. The priors and `post_equal_weights.dat` are in log too, while the outputs of `PLOT` (`Fit_values.txt`, the printed values and the corner plot) and `WRTMODELS` are in linear units (`QTAU`, `QAGE`).
 
 ### Two SFH grids
 

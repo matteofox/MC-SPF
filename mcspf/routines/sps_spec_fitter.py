@@ -206,7 +206,8 @@ class sps_spec_fitter:
         self.ndims = len(self.parnames)
         
         #Priors, one line per parameter: name type values. The types are:
-        #free min max, fixed value, gauss mean sigma (optional min max), tied other factor (name = factor*other)
+        #free min max, fixed value, gauss mean sigma (optional min max), tied other factor (name = factor*other),
+        #pdf file (optional min max)
         self.prtype   = ['free']*self.ndims
         self.prvals   = [[] for ii in range(self.ndims)]
         self.tied_to  = np.zeros(self.ndims, dtype=int) - 1
@@ -223,10 +224,13 @@ class sps_spec_fitter:
            priors = default
         
         for line in priors:
-           if line[0] not in self.parnames or line[1] not in ['free', 'fixed', 'gauss', 'tied']:
+           if line[0] not in self.parnames or line[1] not in ['free', 'fixed', 'gauss', 'tied', 'pdf']:
               print('      WARNING: Prior {} not understood. Ignored'.format(' '.join(line)))
               continue
            if line[1] == 'tied' and (len(line) != 4 or line[2] not in self.parnames):
+              print('      WARNING: Prior {} not understood. Ignored'.format(' '.join(line)))
+              continue
+           if line[1] == 'pdf' and len(line) not in [3, 5]:
               print('      WARNING: Prior {} not understood. Ignored'.format(' '.join(line)))
               continue
            ind = self.parnames.index(line[0])
@@ -235,6 +239,9 @@ class sps_spec_fitter:
               self.prvals[ind] = line[2:]
               self.tied_to[ind] = self.parnames.index(line[2])
               self.tied_fac[ind] = float(line[3])
+           elif line[1] == 'pdf':
+              self.prvals[ind] = line[2:]
+              self.tied_to[ind] = -1
            else:
               self.prvals[ind] = np.array(line[2:], dtype=float)
               self.tied_to[ind] = -1
@@ -289,6 +296,15 @@ class sps_spec_fitter:
                self.gauss_mean[ind] = self.prvals[ind][0]
                self.gauss_sig[ind]  = self.prvals[ind][1]
         
+        #Cumulative probability of each parameter, used to scale the cube. It is a line between the bounds, 
+        #except for the pdf priors
+        self.prior_x   = list(self.bounds)
+        self.prior_cdf = [np.array((0., 1.)) for ind in range(self.ndims)]
+        for ind in range(self.ndims):
+            if self.prtype[ind] == 'pdf':
+               self.prior_x[ind], self.prior_cdf[ind] = self.read_pdf_prior(self.prvals[ind], self.bounds[ind])
+               self.bounds[ind] = np.array((self.prior_x[ind][0], self.prior_x[ind][-1]))
+        
         #the range of a tied parameter is the range of the other parameter times the factor
         for ind in range(self.ndims):
             if self.prtype[ind] == 'tied':
@@ -296,7 +312,7 @@ class sps_spec_fitter:
                self.bounds[ind] = np.array((tbounds.min(), tbounds.max()))
         
         #Only the free parameters are seen by the solvers
-        self.free = [ind for ind in range(self.ndims) if self.prtype[ind] in ['free', 'gauss']]
+        self.free = [ind for ind in range(self.ndims) if self.prtype[ind] in ['free', 'gauss', 'pdf']]
         self.nfree = len(self.free)
         self.tied = [ind for ind in range(self.ndims) if self.prtype[ind] == 'tied']
         
@@ -313,6 +329,9 @@ class sps_spec_fitter:
         for ind in range(self.ndims):
             if self.prtype[ind] != 'free':
                print('      INFO: Prior for {}: {} {}'.format(self.parnames[ind], self.prtype[ind], ' '.join([str(v) for v in self.prvals[ind]])))
+            if self.prtype[ind] == 'pdf':
+               pc = np.interp([0.16, 0.5, 0.84], self.prior_cdf[ind], self.prior_x[ind])
+               print('            range {:.3f} - {:.3f}, median {:.3f}, 16-84% {:.3f} {:.3f}'.format(self.bounds[ind][0], self.bounds[ind][1], pc[1], pc[0], pc[2]))
         
         #if an input spectrum is provided, do additional processes
         if spec_in[0] is not None:
@@ -372,6 +391,26 @@ class sps_spec_fitter:
             
         print('      INFO: SFH PAR{} range is: {:.1f} - {:.1f}'.format(ind+1, self.sfhpar_lims[ind][0], self.sfhpar_lims[ind][1]))
         return self.sfhpar_lims[ind]
+
+    def read_pdf_prior(self, prvals, bounds):
+        #Column 1 is the parameter value (increasing), column 2 is the pdf (any normalisation)
+        xfile, pdffile = np.loadtxt(prvals[0], usecols=(0,1), unpack=True, ndmin=2)
+        
+        minval = max(bounds[0], xfile[0])
+        maxval = min(bounds[1], xfile[-1])
+        if len(prvals) == 3:
+            minval = max(minval, float(prvals[1]))
+            maxval = min(maxval, float(prvals[2]))
+        
+        xgrid = np.linspace(minval, maxval, 5000)
+        pdf   = np.interp(xgrid, xfile, pdffile)
+        if minval >= maxval or pdf.max() <= 0:
+            raise ValueError('The prior in {} is empty between {} and {}'.format(prvals[0], minval, maxval))
+        
+        #The small floor is needed to have a cdf that always increases
+        pdf = np.maximum(pdf, 1e-12*pdf.max())
+        cdf = np.append(0, np.cumsum(0.5*(pdf[1:]+pdf[:-1])))
+        return xgrid, cdf/cdf[-1]
 
 
     def spec_init(self, specfile, resfile, polymax, cropspec):
@@ -556,14 +595,14 @@ class sps_spec_fitter:
 
         sc_cube = np.copy(cube)
         for ii in range(self.nfree):
-            sc_cube[ii] = sc_cube[ii]*np.ptp(self.bounds[self.free[ii]]) + np.min(self.bounds[self.free[ii]])
+            sc_cube[ii] = np.interp(sc_cube[ii], self.prior_cdf[self.free[ii]], self.prior_x[self.free[ii]])
         return sc_cube
 
 
     #This should be used with MultiNest 
     def _scale_cube_mn(self, cube, ndims, nparams):
         for ii in range(ndims):
-            cube[ii] = cube[ii]*np.ptp(self.bounds[self.free[ii]]) + np.min(self.bounds[self.free[ii]])
+            cube[ii] = np.interp(cube[ii], self.prior_cdf[self.free[ii]], self.prior_x[self.free[ii]])
 
         return
 

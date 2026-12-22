@@ -155,17 +155,21 @@ class sps_model_library:
         
         #NOTE: Emission line wavelengths have to be in VACUUM
         
+        #The metallicities of the tables are log(Z/Zsun), Zsun is 0.0142 for the 2018 table (Byler et al. 2018, MIST)
+        #and 0.019 for the 2017 table (Byler et al. 2017, it is the Padova table of FSPS)
         if self.emimodel == '2018':
          byler_bins = [382,9,7]
          byler_fname = 'nebular_Byler_mist_2018.lines'
+         byler_zsun = 0.0142
          metalstrg = np.array(['-2.5000e+00','-2.0000e+00','-1.7500e+00','-1.5000e+00','-1.2500e+00','-1.0000e+00','-7.5000e-01','-5.0000e-01','-2.5000e-01','0.0000e+00','2.5000e-01','5.0000e-01'])
         else:
          byler_bins = [128,10,7]
          byler_fname = 'nebular_Byler_mist_2017.lines'
+         byler_zsun = 0.019
          metalstrg = np.array(['-1.9800e+00','-1.5000e+00','-9.8000e-01','-5.8000e-01','-3.9000e-01','-3.0000e-01','-2.0000e-01','-1.0000e-01','0.0000e+00','1.0000e-01','2.0000e-01'])
         
-        #All the metallicities are read, they are interpolated in log(Z/Zsun) (Zsun=0.02) by the fitter
-        self.emm_logz   = np.array(metalstrg, dtype=float)
+        #All the metallicities are read, they are interpolated by the fitter in log(Z/Zsun) with the Zsun of the models
+        self.emm_logz   = np.array(metalstrg, dtype=float) + np.log10(byler_zsun/self.zsun)
         self.emm_scales = np.zeros((len(metalstrg),byler_bins[2],byler_bins[1],byler_bins[0]), dtype=float)
         self.emm_wls    = np.zeros(byler_bins[0],        dtype=float)
         self.emm_ages   = np.zeros(byler_bins[1],        dtype=float)
