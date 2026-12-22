@@ -68,6 +68,7 @@ mc-spf <CATALOG> <FILTERS> <MODE> [OPTIONS]
 -   `--nlive <N>`: Number of live points for the sampler (default: 500).
 -   `--sampeff <FLOAT>`: Sampling efficiency (default: 0.7).
 -   `--photres <R>`: Maximum resolution R=lambda/dlambda (pixel sampling) of the model grid used for photometry (default: 5000, 0 for the native grid). Spectra always use the native resolution of the models.
+-   `--addigmtrans`: Add the mean IGM transmission of Inoue et al. (2014) to the models, both photometry and spectra (default: off). The Lyman alpha line is not well described by a mean transmission, it is better to mask it in the spectra.
 -   `--priors <FILE>`: Priors file, see below. It replaces the old `--avrange`, `--fescrange`, `--sigrange`, `--velrange` and `--sfhparNrange` options (deprecated).
 -   `--write_models`: Write best-fit model spectra to FITS files.
     Use '-h' to see more options.

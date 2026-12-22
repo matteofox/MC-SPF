@@ -123,6 +123,8 @@ if __name__ == "__main__":
 		      "models/Dust_Emi_models/spectra_DL14.dat",
 		      "models/Dust_Emi_models/nebular_Byler_mist_2017.lines",
 		      "models/Dust_Emi_models/nebular_Byler_mist_2018.lines",
+		      "models/Dust_Emi_models/LAF_Inoue14.dat",
+		      "models/Dust_Emi_models/DLA_Inoue14.dat",
 		      "models/Filters/FILTER_LIST",
 		      "models/Filters/allfilters.dat",
 		      "models/Filters/allindices.dat",
