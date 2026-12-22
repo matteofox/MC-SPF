@@ -26,6 +26,7 @@ from ..utils.cbroaden  import broaden
 
 from mcspf.routines import interp as _interp
 from .sps_model_library import sps_model_library
+from .igm import igm_transmission
 
 import matplotlib.pyplot as mp
 
@@ -39,7 +40,7 @@ class sps_spec_fitter:
             fit_spec=True, fit_phot=True, priors=None, modeldir='./', filtdir='./', dl=None, cosmo=None, \
             sfh_pars=['TAU','AGE'], sfh_type='exp', sfh_age_par = -1, sfhpar1range = None, sfhpar2range=None, sfhpar3range=None, \
             emimodel='2018', dustemimodel='DH02', avrange=[0.,4.],velrange=[-250.,250.], sigrange = [1,500.], fescrange=[0.,1.],\
-            useleitatt=False, spfunit = 1E-20, models=None, photres=5000, sfh2_file=None):
+            useleitatt=False, spfunit = 1E-20, models=None, photres=5000, sfh2_file=None, addigmtrans=False):
         
         """ Class for dealing with MultiNest fitting """
         
@@ -64,6 +65,7 @@ class sps_spec_fitter:
         self.cropspec = cropspec
         self.polymax = polymax
         self.spfunit = spfunit
+        self.addigmtrans = addigmtrans
         
         #constants
         self.small_num = 1e-70
@@ -148,6 +150,11 @@ class sps_spec_fitter:
         self.k_cal      = models.k_cal
         self.lnatt_cal  = models.lnatt_cal
         self.red_wl     = self.wl * (1.+self.redshift)
+        
+        #IGM transmission (1 if not requested)
+        self.igm_phot = 1.
+        if self.addigmtrans:
+           self.igm_phot = igm_transmission(self.red_wl, self.redshift, self.modeldir)
         
         #Lyman continuum
         self.wl_lyman      = models.wl_lyman
@@ -349,6 +356,7 @@ class sps_spec_fitter:
             self.log_model_wl_edges = []
             self.n_model_wl         = []
             self.spec_k_cal         = []
+            self.igm_spec           = []
             self.spec_norm          = []
             self.npad               = []
             self.log_spec_grid      = []
@@ -483,6 +491,10 @@ class sps_spec_fitter:
                 
         #Prepare absorption profile (wave must be rest)    
         spec_k_cal = self.models._make_dusty((10**log_wl)/(1+self.redshift))
+        
+        igm_spec = 1.
+        if self.addigmtrans:
+           igm_spec = igm_transmission(10**log_wl, self.redshift, self.modeldir)
 
         #Now work through the models (at their native resolution, the _hr grid)
         use_wl = (self.wl_hr > 900) & (self.wl_hr < 20000)
@@ -556,6 +568,7 @@ class sps_spec_fitter:
         self.n_model_wl.append(n_model_wl)
         self.spec_norm.append(spec_norm)
         self.spec_k_cal.append(spec_k_cal)
+        self.igm_spec.append(igm_spec)
         self.npad.append(npad)
         self.poly_deg.append(poly_deg)
         self.kms2pix.append(kms2pix)
@@ -892,7 +905,7 @@ class sps_spec_fitter:
         #Fobs = Fint*10^(-0.4*Alam/Av*Av)
         att_old   = 10**(-iav*self.spec_k_cal[spid])
         att_young = 10**(-(iav+iav_ext)*self.spec_k_cal[spid])
-        dusty_emm = att_old * emm_old + att_young * emm_young
+        dusty_emm = (att_old * emm_old + att_young * emm_young) * self.igm_spec[spid]
         
         #interpolate the spectral model grid to given values (this is in the observed frame, i.e. redshifted)
         hr_spec_model, hr_young_model = self._get_models(self.log_spec_grid[spid], self.log_fysp_grid[spid], \
@@ -907,7 +920,7 @@ class sps_spec_fitter:
               spec_young = broaden(spec_young, self.kernel_kms[spid]/self.kms2pix[spid])
               spec_old   = broaden(spec_old,   self.kernel_kms[spid]/self.kms2pix[spid])
                         
-        dusty_spec = att_old * spec_old + att_young * spec_young
+        dusty_spec = (att_old * spec_old + att_young * spec_young) * self.igm_spec[spid]
                 
         #rescaled variance
         scale_sig = self.log_noise[spid]*np.exp(p[self.sfh_npars+11+spid])
@@ -1014,6 +1027,11 @@ class sps_spec_fitter:
 
         self.dusty_phot_dust = np.zeros(self.n_wl, dtype=float)
         self.dusty_phot_dust[self.idust:] = tdust_phot
+
+        #The IGM absorbs the light after the dust, it does not enter the energy balance
+        self.dusty_phot_young = self.dusty_phot_young * self.igm_phot
+        self.dusty_phot_old   = self.dusty_phot_old * self.igm_phot
+        self.dusty_phot       = self.dusty_phot * self.igm_phot
 
         total_phot = self.dusty_phot + self.dusty_phot_dust
         flux_model = self._get_mag_single(total_phot)
