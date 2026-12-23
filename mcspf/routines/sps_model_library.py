@@ -126,9 +126,11 @@ class sps_model_library:
            self.grid2_arr, self.par2_len, self.mod_grid2, self.fym_grid2, _, self.phy_grid2 = self.read_model_grid(sfh2_file, self.sfh2_pars, self.age_max)
            self.interp2 = self.get_interp(len(self.sfh2_pars))
            
+           #The second grid can have different values of the parameters, but it must cover the range of the first grid
            for jj in range(len(self.sfh2_pars)):
-              if not np.array_equal(self.grid2_arr[jj], self.grid_arr[sfh_pars.index(self.sfh2_pars[jj])]):
-                 raise NotImplementedError('The values of {} are different in the two SFH grids'.format(self.sfh2_pars[jj]))
+              grid1 = self.grid_arr[sfh_pars.index(self.sfh2_pars[jj])]
+              if self.grid2_arr[jj].min() > grid1.min() or self.grid2_arr[jj].max() < grid1.max():
+                 raise ValueError('The second SFH grid does not cover the range of {} of the first grid'.format(self.sfh2_pars[jj]))
            print('      INFO: Second SFH grid {} with parameters {}'.format(os.path.basename(sfh2_file), ' '.join(self.sfh2_names)))
            
            self.sfh_grid2 = np.zeros(self.par2_len+[self.age_max], dtype=np.float32)

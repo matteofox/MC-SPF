@@ -107,7 +107,7 @@ SFH parameters with a name starting with `L` (e.g. `LQTAU`, `LQAGE`) are in log.
 
 ### Two SFH grids
 
-With `--sfh2` the models of a second grid are added to the main grid. The parameters of the second grid (`PAR1`, ... in its primary header) must be parameters of the main grid with the same values, e.g. a burst grid with `TRUNCAGE` and `METAL` added to a main grid with `TRUNCTAU`, `TRUNCAGE` and `METAL`. Both grids are read in the same way (spectra and `MSTAR`, the surviving mass per unit formed mass, and a `_sfh.fits` file for the plots).
+With `--sfh2` the models of a second grid are added to the main grid. The parameters of the second grid (`PAR1`, ... in its primary header) must be parameters of the main grid, e.g. a burst grid with `TRUNCAGE` and `METAL` added to a main grid with `TRUNCTAU`, `TRUNCAGE` and `METAL`. The values can be different (e.g. a finer spacing in age), but they must cover the range of the main grid. Both grids are read in the same way (spectra and `MSTAR`, the surviving mass per unit formed mass, and a `_sfh.fits` file for the plots).
 
 `SFH2FAC` is the mass formed in the second SFH divided by the mass formed in the first one (default prior 0-1, it can be changed in the priors file). `lMstar` is the total surviving mass and the SFH in the plots is the sum of the two.
 
